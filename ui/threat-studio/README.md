@@ -57,7 +57,7 @@ not copied either — the studio surfaces their state and links to them.
 
 ```sh
 npm install
-npm run dev
+npm run dev          # or, from the root of the repository: mise run studio:dev
 ```
 
 Then open http://studio-dev.oto.tools:5174/extensions/cloud-apim/threat-studio while logged in the
@@ -68,9 +68,11 @@ extension jar only needs to be rebuilt when the scala side changes.
 ## Build
 
 ```sh
-npm run build
+npm run build        # or, from the root of the repository: mise run studio:build
 ```
 
-The bundle is written in `src/main/resources/cloudapim/extensions/waf/studio` and committed, so
-`sbt assembly` never needs node. `../../rebuild.sh` does the build, the assembly and the dev reload
-in one go. Run the build before committing front changes.
+The bundle is written in `src/main/resources/cloudapim/extensions/waf/studio`, which is not
+committed: build it before `sbt assembly`, which refuses to assemble a jar without it.
+`mise run assembly` builds it first, and so does the release workflow; `mise run rebuild` does the
+build, the assembly and the dev reload in one go. `mise run studio:test` checks the operations
+registry against the routes of the scala modules.

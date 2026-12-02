@@ -8,6 +8,9 @@ npm run setup     # once — installs Playwright and its Chromium build (~130 MB
 npm run shoot     # logs in, walks the studio, writes ../static/img/screenshots/studio-*.png
 ```
 
+or, from the root of the repository, `mise run doc:screenshots`, which runs the setup first when
+the lock file changed.
+
 It signs in at `admin@otoroshi.io` / `password` against `http://otoroshi.oto.tools:9999`, forces the
 **dark** theme, auto-detects the first workspace of
 the global preset table, and captures the pages the docs reference.
@@ -30,6 +33,6 @@ opened.
 
 The captures are only as interesting as the data behind them: run some traffic through a route the
 workspace governs first, or the analytics pages will be empty by design.
-[`../../scripts/demo-traffic.js`](../../scripts/demo-traffic.js) does exactly that — `bun
-scripts/demo-traffic.js --warm` from the repository root seeds a minute of mixed traffic and then
-keeps a trickle going.
+[`../../scripts/demo-traffic.js`](../../scripts/demo-traffic.js) does exactly that — `mise run
+demo:traffic --warm` (or `bun scripts/demo-traffic.js --warm`) from the repository root seeds a
+minute of mixed traffic and then keeps a trickle going.

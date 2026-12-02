@@ -1,0 +1,177 @@
+# The tools and the tasks of the project (https://mise.jdx.dev).
+#
+#   mise install                  installs the tools below
+#   mise tasks                    lists the tasks
+#   mise run <task> [args]        runs one, its arguments are passed on (mise run demo:traffic --warm)
+
+[tools]
+# JDK 17+, the release is built on 17
+java = "temurin-17"
+# the launcher only, the build runs the sbt of project/build.properties
+sbt = "1.12.9"
+# the Threat Studio front (vite / rolldown) and the documentation website
+node = "24"
+
+# ---------------------------------------------------------------------------------------------------------------------
+# build
+# ---------------------------------------------------------------------------------------------------------------------
+
+[tasks.compile]
+description = "Compile the extension"
+run = "sbt compile"
+
+[tasks.assembly]
+description = "Build Threat Studio and the fat jar (target/scala-3.x.y/otoroshi-waf-extension-assembly_3-dev.jar)"
+# the studio build is not committed, sbt refuses to assemble a jar without it
+depends = ["studio:build"]
+run = "sbt assembly"
+
+[tasks.rebuild]
+description = "Build Threat Studio and the fat jar, then restart the dev Otoroshi that loads it (OTOROSHI_RELOAD_FILE)"
+depends = ["assembly"]
+# the dev otoroshi loads the jar through a symlink (otoroshi/lib/vendor-waf.jar), a reload is enough
+run = '''
+jar="$(ls -t target/scala-3.*/otoroshi-waf-extension-assembly_3-dev.jar | head -1)"
+# an assembly that failed midway can leave a truncated jar, which otoroshi would load
+if ! unzip -l "$jar" > /dev/null 2>&1; then
+  echo "$jar is not a complete jar, the dev otoroshi is not restarted" >&2
+  exit 1
+fi
+reload="${OTOROSHI_RELOAD_FILE:-{{config_root}}/../../otoroshi/otoroshi/app/reload.diff}"
+if [ -d "$(dirname "$reload")" ]; then
+  date > "$reload"
+  echo "built $jar ($(du -h "$jar" | cut -f1)), dev otoroshi restarting"
+else
+  echo "built $jar, no dev otoroshi at $(dirname "$reload") (set OTOROSHI_RELOAD_FILE to the reload.diff of its app directory)"
+fi
+'''
+
+[tasks.clean]
+description = "Remove the build outputs"
+run = "sbt clean"
+
+[tasks."clean:zinc"]
+description = "Remove the incremental compilation state, after an sbt run killed while it compiled (error while loading X.tasty)"
+run = "rm -rf target/scala-3.*/zinc target/scala-3.*/classes target/scala-3.*/test-classes"
+
+[tasks.release]
+description = "Build and publish a release on github through the release workflow: mise run release 1.2.0"
+usage = 'arg "<version>" help="the version to release, also the name of its tag"'
+confirm = "Start the release workflow on github?"
+run = 'gh workflow run release.yaml --repo cloud-apim/otoroshi-waf-extension -f version="${usage_version}"'
+
+# ---------------------------------------------------------------------------------------------------------------------
+# tests (none of them needs the Threat Studio build)
+# ---------------------------------------------------------------------------------------------------------------------
+
+[tasks.test]
+description = "Run every suite: the unit ones, the in-process gateway ones (*IT), the container ones when docker is reachable"
+run = "sbt test"
+
+[tasks."test:suite"]
+description = "Run one suite, or only its tests matching a filter: mise run test:suite WafBodyIT '*multipart*'"
+usage = '''
+arg "<suite>" help="the name of the suite class (WafBodyIT), or a testOnly pattern"
+arg "[filter]" help="a munit glob on the names of its tests, with * only (*multipart*)"
+'''
+run = '''
+case "${usage_suite}" in
+  *.*|\**) suite="${usage_suite}" ;;
+  *) suite="*.${usage_suite}" ;;
+esac
+if [ -n "${usage_filter:-}" ]; then
+  sbt "testOnly ${suite} -- ${usage_filter}"
+else
+  sbt "testOnly ${suite}"
+fi
+'''
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Threat Studio front (a vite build into src/main/resources/cloudapim/extensions/waf/studio, not committed)
+# ---------------------------------------------------------------------------------------------------------------------
+
+[tasks."studio:install"]
+description = "Install the dependencies of the Threat Studio front"
+dir = "{{config_root}}/ui/threat-studio"
+# skipped while the lock file is older than the last install (--force to run it anyway)
+sources = ["package.json", "package-lock.json"]
+outputs = ["node_modules/.package-lock.json"]
+run = "npm install --no-audit --no-fund && touch node_modules/.package-lock.json"
+
+[tasks."studio:build"]
+description = "Build Threat Studio into the extension resources"
+depends = ["studio:install"]
+dir = "{{config_root}}/ui/threat-studio"
+# skipped while the build is newer than every source of the front (--force to build anyway)
+sources = ["src/**/*", "index.html", "vite.config.js", "package.json", "package-lock.json"]
+outputs = ["../../src/main/resources/cloudapim/extensions/waf/studio/manifest.json"]
+run = "npm run build"
+
+[tasks."studio:dev"]
+description = "Serve Threat Studio with hot reload on http://studio-dev.oto.tools:5174/extensions/cloud-apim/threat-studio, against the dev Otoroshi"
+depends = ["studio:install"]
+dir = "{{config_root}}/ui/threat-studio"
+run = "npm run dev"
+
+[tasks."studio:test"]
+description = "Check the operations registry of the studio against the routes of the scala modules, and the masking of the secrets"
+depends = ["studio:install"]
+dir = "{{config_root}}/ui/threat-studio"
+run = "npm test"
+
+# ---------------------------------------------------------------------------------------------------------------------
+# documentation website (docusaurus, published on github pages by .github/workflows/documentation.yaml)
+# ---------------------------------------------------------------------------------------------------------------------
+
+[tasks."doc:install"]
+description = "Install the dependencies of the documentation website"
+dir = "{{config_root}}/documentation"
+run = "npm install --no-audit --no-fund"
+
+[tasks."doc:dev"]
+description = "Serve the documentation with hot reload on http://localhost:3000/otoroshi-waf-extension/"
+depends = ["doc:install"]
+dir = "{{config_root}}/documentation"
+run = "npm start"
+
+[tasks."doc:build"]
+description = "Build the documentation website in documentation/build, as the documentation workflow does"
+depends = ["doc:install"]
+dir = "{{config_root}}/documentation"
+run = "npm run build"
+
+[tasks."doc:serve"]
+description = "Serve the built documentation website"
+depends = ["doc:build"]
+dir = "{{config_root}}/documentation"
+run = "npm run serve"
+
+[tasks."doc:publish"]
+description = "Rebuild and publish the documentation website on github pages without a push (documentation workflow)"
+run = "gh workflow run documentation.yaml --repo cloud-apim/otoroshi-waf-extension"
+
+[tasks."doc:screenshots:install"]
+description = "Install playwright and its chromium for the Threat Studio screenshots (~130 MB)"
+dir = "{{config_root}}/documentation/screenshots"
+# skipped while the lock file is older than the last install (--force to run it anyway)
+sources = ["package.json", "package-lock.json"]
+outputs = ["node_modules/.package-lock.json"]
+run = "npm run setup && touch node_modules/.package-lock.json"
+
+[tasks."doc:screenshots"]
+description = "Capture the Threat Studio screenshots of the documentation from the dev Otoroshi (OTO_URL, OTO_USER, OTO_PASSWORD, TS_THEME, TS_WS, TS_ONLY)"
+depends = ["doc:screenshots:install"]
+dir = "{{config_root}}/documentation/screenshots"
+run = "node shoot.mjs"
+
+# ---------------------------------------------------------------------------------------------------------------------
+# demos
+# ---------------------------------------------------------------------------------------------------------------------
+
+[tasks."demo:traffic"]
+description = "Send a slow mix of ordinary and hostile traffic to the local gateway, for the Threat Studio demos (--warm, VOLUME, TARGET)"
+# Bun.sleep, the script does not run on node
+tools = { bun = "1" }
+# the volume is a dial driven from the keyboard while it runs
+raw = true
+run = "bun scripts/demo-traffic.js"

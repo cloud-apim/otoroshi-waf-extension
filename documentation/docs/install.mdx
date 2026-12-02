@@ -263,8 +263,14 @@ Only needed if you want an unreleased change.
 ```sh
 git clone https://github.com/cloud-apim/otoroshi-waf-extension.git
 cd otoroshi-waf-extension
-sbt assembly
+mise install
+mise run assembly
 ```
+
+[mise](https://mise.jdx.dev) installs the JDK, sbt and node the build needs. The Threat Studio
+front is not committed: `mise run assembly` builds it, then assembles the jar. Without mise, run
+`npm ci && npm run build` in `ui/threat-studio` before `sbt assembly`, which refuses to assemble a
+jar without it.
 
 The artifact lands in `target/scala-3.8.4/otoroshi-waf-extension-assembly_3-dev.jar` and is used
 exactly like a released jar.

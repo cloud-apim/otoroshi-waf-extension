@@ -128,8 +128,12 @@ or mount it into the Otoroshi plugins directory with Docker. See the
 [install documentation](https://cloud-apim.github.io/otoroshi-waf-extension/docs/install) for the
 full instructions, checksums included.
 
-To build from source instead — only needed for an unreleased change — run `sbt assembly`; the
-artifact lands in `target/scala-3.8.4/otoroshi-waf-extension-assembly_3-dev.jar`.
+To build from source instead — only needed for an unreleased change — run `mise run assembly`
+([mise](https://mise.jdx.dev) brings the JDK, sbt and node the build needs: `mise install`). It
+builds Threat Studio, which is not committed, then the jar; `sbt assembly` alone refuses to run
+until the studio is built. The artifact lands in
+`target/scala-3.8.4/otoroshi-waf-extension-assembly_3-dev.jar`. `mise tasks` lists the other tasks
+of the project (tests, studio dev server, documentation, release).
 
 3. Enable the extension in Otoroshi configuration:
 
@@ -288,7 +292,8 @@ storage is. The *Bans & incidents* page reports which mode is running.
 ## Running the tests
 
 ```bash
-sbt test
+mise run test                                   # or sbt test
+mise run test:suite WafBodyIT '*multipart*'     # one suite, optionally filtered
 ```
 
 Three kinds, all in one run:
@@ -329,9 +334,7 @@ The full documentation lives at
 and its source is in [`documentation/`](./documentation).
 
 ```bash
-cd documentation
-npm install
-npm start
+mise run doc:dev        # or: cd documentation && npm install && npm start
 ```
 
 The built site is not committed. Pushing to `main` with changes under `documentation/` triggers

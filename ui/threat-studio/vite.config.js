@@ -4,7 +4,7 @@ import path from 'node:path';
 
 // The bundle is served by the extension asset route and mounted by the html page returned by the
 // `/extensions/cloud-apim/threat-studio` backoffice route (see studio/studio.scala). The build output
-// is committed in the extension resources so `sbt assembly` never needs node.
+// goes in the extension resources, and is not committed: `mise run studio:build` before `sbt assembly`.
 export default defineConfig(({ command, mode }) => {
   const env = loadEnv(mode, process.cwd(), '');
   const otoroshi = env.VITE_OTOROSHI_URL || 'http://otoroshi.oto.tools:9999';
