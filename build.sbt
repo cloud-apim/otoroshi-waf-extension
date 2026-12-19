@@ -5,6 +5,9 @@ ThisBuild / version          := "1.0.0-dev"
 ThisBuild / organization     := "com.cloud-apim"
 ThisBuild / organizationName := "Cloud-APIM"
 
+// backup repository of the otoroshi releases, for the ones Maven Central did not get because of its publishing limits
+ThisBuild / resolvers += "otoroshi" at "https://repository.cloud-apim.com"
+
 lazy val jackson = Seq(
   ExclusionRule("com.fasterxml.jackson"),
   ExclusionRule("com.fasterxml.jackson.core", "jackson-core"),
