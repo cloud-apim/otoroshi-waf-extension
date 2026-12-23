@@ -403,8 +403,10 @@ class SecurityModule(env: Env, extensionId: AdminExtensionId, configuration: Con
   /**
    * A waf detection observed after the fact.
    *
-   * Correlated always — an incident is just a count and costs nothing. Charged to the ledger only
-   * when asked, because the in-request plugin may already have charged for the same detection.
+   * One it did not enforce is always correlated — an incident is just a count and costs nothing. A
+   * block it enforced is not: the WAF plugin records that itself, incident included. Charged to the
+   * ledger only when asked, because the in-request plugin may already have charged for the same
+   * detection.
    */
   def onWafDetection(event: JsValue, settings: RelaySettings): Unit = {
     val hasBlock = (event \ "block").asOpt[JsObject].isDefined
@@ -414,16 +416,16 @@ class SecurityModule(env: Env, extensionId: AdminExtensionId, configuration: Con
         val identity = ClientIdentity(ip = ip)
         val ref      = identity.primary
         val message  = WafDetectionRelay.message(event, enforced)
-        if (settings.correlate) {
+        if (settings.correlate && !enforced) {
           val (routeId, routeName) = WafDetectionRelay.route(event)
           incidents.record(
             ref = ref,
             category = "waf",
             score = settings.weight,
             tags = Seq("waf:match"),
-            action = if (enforced) "deny" else "log",
+            action = "log",
             message = message,
-            enforced = enforced,
+            enforced = false,
             routeId = routeId,
             routeName = routeName
           )

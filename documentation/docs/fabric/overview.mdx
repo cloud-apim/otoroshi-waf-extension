@@ -76,7 +76,8 @@ The WAF publishes what it found to the bus whatever its mode: rules matching wit
 decision, and a block decision, are two signals, and the policy says what each is worth. The case
 worth having is the one the WAF does nothing about itself: a match in monitoring mode still weighs
 on the score, against everything else. In blocking mode the
-WAF still refuses the request itself; `waf_block_decisive` makes a block reach the policy's top tier
+WAF still refuses the request itself, and records it as a decision of category `waf`, with the score
+the policy of the route gives it. `waf_block_decisive` makes a block reach the policy's top tier
 whatever the sum. See [policies](./policies.mdx).
 :::
 
