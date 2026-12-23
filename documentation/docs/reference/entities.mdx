@@ -260,8 +260,8 @@ See [honeypots](../bots/honeypots.mdx).
 | Field | Type | Default |
 |---|---|---|
 | `enabled` | boolean | `true` |
-| `trigger` | `incident` \| `ban` \| `burst` | `incident` |
-| `min_score` | number | `70` — incident: the highest score it reached |
+| `trigger` | `incident` \| `ban` \| `burst` \| `pattern` | `incident` |
+| `min_score` | number | `70` — incident: the highest score it reached, pattern: its score |
 | `min_count` | number | `1` — incident: the decisions it folds |
 | `enforced_only` | boolean | `true` — incident and burst: count only what was enforced |
 | `categories` | string[] | `[]` — every category |
@@ -313,6 +313,24 @@ See [malware scanning](../waf/uploads.mdx#malware-scanning).
 See [API contracts](../api/contracts.mdx). A route names its own under the metadata key
 `cloud-apim-api-contract`.
 
+## ThreatAdvisor
+
+`threat-advisors` · `waf.extensions.cloud-apim.com/ThreatAdvisor`
+
+| Field | Type | Default |
+|---|---|---|
+| `enabled` | boolean | `true` |
+| `type` | `decision-model` \| `llm-provider` \| `decision-http` \| `chat-http` | `decision-model` |
+| `ref` | string | `""` — the id of the decision model or provider of the LLM extension |
+| `url` | string | `""` — the whole url, for the two `-http` kinds |
+| `token` | string | `""` — sent as a bearer token to the `url` |
+| `model` | string | `""` — the one the entity or endpoint serves by default |
+| `context` | string | `""` — what the traffic does not say, sent with every question |
+| `threshold` | number | `0.5` — the probability from which it confirms an attack |
+| `timeout_millis` | number | `20000` |
+
+See [a second opinion](../fabric/patterns.mdx#a-second-opinion).
+
 ## RuleFeed
 
 `rule-feeds` · `waf.extensions.cloud-apim.com/RuleFeed`
@@ -333,6 +351,6 @@ Each pack of an installed version is a `WafRuleset` with the id `rule-feed_<feed
 `managed`. See [rule feeds](../waf/feeds.mdx).
 
 :::tip Secrets
-`headers` on a feed, `api_key` / `push_password` on a bouncer, and an alert rule's channel `url`,
-`routing_key` and `headers`, all go through Otoroshi's secret filling. Use vault references rather than literal values.
+`headers` on a feed, `api_key` / `push_password` on a bouncer, the `token` of a threat advisor, and an alert rule's
+channel `url`, `routing_key` and `headers`, all go through Otoroshi's secret filling. Use vault references rather than literal values.
 :::

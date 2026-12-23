@@ -8,8 +8,8 @@ description: One message per attack to Slack, Teams, PagerDuty or a webhook, and
 
 An attack is thousands of decisions. A channel that receives one message per decision is a channel
 nobody reads after the first hour, so alerts here are about what lasts: an attacker whose incident
-reaches a score, a ban, a burst on a route. Each is sent once per attacker, ban or route and per
-cooldown, for the whole cluster.
+reaches a score, a ban, a burst on a route, an attack spread over many addresses. Each is sent once
+per attacker, ban, route or pattern and per cooldown, for the whole cluster.
 
 Otoroshi's data exporters already carry events anywhere: Elastic, Splunk, Datadog, Kafka, a mailer,
 a webhook. What alert rules add is the deduplication, and the payload each channel actually
@@ -24,9 +24,10 @@ An **alert rule** (`AlertRule`) says when to tell someone, and where.
 | `incident` | An identity's [incident](./incidents.mdx) reaches `min_score` over at least `min_count` decisions, at least one of them enforced | the identity |
 | `ban` | A [ban](./bans.mdx) is issued, by anything: a policy, the ledger, fail2ban, a honeypot, an operator | the banned identity |
 | `burst` | A route sees `burst_threshold` decisions within `burst_window_seconds` | the route |
+| `pattern` | The [pattern guard](./patterns.mdx) detects an attack with a score of at least `min_score`, whatever happens to its rule | the pattern |
 
 `categories` (`threat`, `honeypot`, `fail2ban`, `challenge`, `ban`, `traffic`, `api`, `upload`,
-`login`, `objects`, `leakage`, `sensitive_data`) and `routes` (ids or names) narrow what an incident or burst rule covers; empty
+`login`, `objects`, `patterns`, `leakage`, `sensitive_data`) and `routes` (ids or names) narrow what an incident or burst rule covers; empty
 means everything. `enforced_only`, on by default, keeps dry runs and monitoring from paging anyone.
 
 After an alert, its key is quiet for `cooldown_seconds` (900 by default, never less than 10): an

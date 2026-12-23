@@ -39,17 +39,18 @@ wrong. (The preset is missing from the list because this route already carries i
 |---|---|---|---|
 | 1 | Threat gate | access validation | `1.0` |
 | 2 | Bot guard | access validation | `2.0` |
-| 3 | IP reputation — feeds, CrowdSec and ASN | access validation | `3.0` |
-| 4 | [Fail2ban](./fail2ban.mdx) *(off by default)* | access validation | `4.0` |
-| 5 | [Traffic guard](./traffic.mdx) *(off by default)* | access validation | `5.0` |
-| 6 | [API contract](../api/contracts.mdx) *(off by default)* | request and response transformation | `0.5` |
-| 7 | Cloud APIM WAF | request transformation | `1.0` |
-| 8 | [Upload guard](../waf/uploads.mdx) *(off by default)* | request transformation | `2.0` |
-| 9 | [Login guard](../bots/login.mdx) *(off by default)* | request and response transformation | `3.0` |
-| 10 | [Object guard](../api/objects.mdx) *(off by default)* | request and response transformation | `4.0` |
-| 11 | Threat response | request transformation | `900.0` |
-| 12 | [Error leakage guard](../response/error-leakage.mdx) *(off by default)* | response transformation | `1.0` |
-| 13 | [Sensitive data guard](../response/sensitive-data.mdx) *(off by default)* | response transformation | `2.0` |
+| 3 | [Pattern guard](./patterns.mdx) *(off by default)* | access validation, response transformation | `2.5`, `5.0` |
+| 4 | IP reputation — feeds, CrowdSec and ASN | access validation | `3.0` |
+| 5 | [Fail2ban](./fail2ban.mdx) *(off by default)* | access validation | `4.0` |
+| 6 | [Traffic guard](./traffic.mdx) *(off by default)* | access validation | `5.0` |
+| 7 | [API contract](../api/contracts.mdx) *(off by default)* | request and response transformation | `0.5` |
+| 8 | Cloud APIM WAF | request transformation | `1.0` |
+| 9 | [Upload guard](../waf/uploads.mdx) *(off by default)* | request transformation | `2.0` |
+| 10 | [Login guard](../bots/login.mdx) *(off by default)* | request and response transformation | `3.0` |
+| 11 | [Object guard](../api/objects.mdx) *(off by default)* | request and response transformation | `4.0` |
+| 12 | Threat response | request transformation | `900.0` |
+| 13 | [Error leakage guard](../response/error-leakage.mdx) *(off by default)* | response transformation | `1.0` |
+| 14 | [Sensitive data guard](../response/sensitive-data.mdx) *(off by default)* | response transformation | `2.0` |
 
 The indices are Otoroshi's own `plugin_index` mechanism, so the ordering is enforced by the engine
 rather than by the order slots happen to sit in on the route.
@@ -103,6 +104,11 @@ the preset carry it.
   "api_contract": false,
   "api_contract_id": null,
   "api_contract_mode": "monitor",
+  "patterns": false,
+  "patterns_mode": "review",
+  "patterns_sensitivity": "medium",
+  "patterns_fingerprint_header": null,
+  "patterns_advisor": null,
   "include": [],
   "exclude": []
 }
@@ -138,6 +144,11 @@ the preset carry it.
 | `api_contract` | `false` | Off by default. See [API contracts](../api/contracts.mdx). |
 | `api_contract_id` | `null` | The contract every route is checked against. `null`: each route's metadata names its own, under `cloud-apim-api-contract`. |
 | `api_contract_mode` | `monitor` | `monitor` reports what does not match the contract; `enforce` refuses it. |
+| `patterns` | `false` | Off by default: it needs a day of traffic to learn first. See [pattern guard](./patterns.mdx). |
+| `patterns_mode` | `review` | `observe` reports an attack, `review` proposes a rule a person approves, `autonomous` puts it in force when it passes stricter bars. |
+| `patterns_sensitivity` | `medium` | `low`, `medium` or `high`. |
+| `patterns_fingerprint_header` | `null` | The header a CDN or a load balancer sends the JA3 or JA4 in, only if it removes the one a client sends. |
+| `patterns_advisor` | `null` | The [threat advisor](./patterns.mdx#a-second-opinion) asked for its opinion on each attack. |
 | *(none)* | — | The reputation section covers feeds, CrowdSec **and** [ASN classification](../reputation/asn.mdx) — every enabled source of each, since none of the three has a plugin of its own. |
 | `include` · `exclude` | *(empty)* | Path scoping — see the warning below. |
 
