@@ -349,11 +349,11 @@ export const SCHEMAS = {
     sections: [
       { title: 'Identity', fields: common },
       {
-        title: 'Kind',
+        title: 'Type',
         fields: [
           {
-            key: 'kind',
-            label: 'Kind',
+            key: 'type',
+            label: 'Type',
             type: 'select',
             options: [
               { value: 'pow', label: 'Proof of work — self contained, no third party' },
@@ -366,21 +366,21 @@ export const SCHEMAS = {
         title: 'Proof of work',
         description: 'The difficulty is scaled by the threat score between these two, so a suspicious caller pays more than a merely unknown one.',
         fields: [
-          { key: 'difficulty_floor', label: 'Difficulty floor', type: 'number', when: (v) => v.kind !== 'vendor' },
-          { key: 'difficulty_ceiling', label: 'Difficulty ceiling', type: 'number', when: (v) => v.kind !== 'vendor' },
-          { key: 'challenge_ttl_seconds', label: 'Puzzle lifetime (s)', type: 'number', when: (v) => v.kind !== 'vendor' },
+          { key: 'difficulty_floor', label: 'Difficulty floor', type: 'number', when: (v) => v.type !== 'vendor' },
+          { key: 'difficulty_ceiling', label: 'Difficulty ceiling', type: 'number', when: (v) => v.type !== 'vendor' },
+          { key: 'challenge_ttl_seconds', label: 'Puzzle lifetime (s)', type: 'number', when: (v) => v.type !== 'vendor' },
         ],
       },
       {
         title: 'Vendor',
         description: 'Filled in from a preset. Confirm the urls against your account before enabling it.',
         fields: [
-          { key: 'site_key', label: 'Site key', type: 'text', when: (v) => v.kind === 'vendor' },
-          { key: 'secret_key', label: 'Secret key', type: 'secret', when: (v) => v.kind === 'vendor' },
-          { key: 'verify_url', label: 'Verification url', type: 'text', when: (v) => v.kind === 'vendor' },
-          { key: 'widget_script_url', label: 'Widget script', type: 'text', when: (v) => v.kind === 'vendor' },
-          { key: 'widget_html', label: 'Widget html', type: 'textarea', rows: 3, mono: true, when: (v) => v.kind === 'vendor' },
-          { key: 'response_field', label: 'Response field', type: 'text', when: (v) => v.kind === 'vendor' },
+          { key: 'site_key', label: 'Site key', type: 'text', when: (v) => v.type === 'vendor' },
+          { key: 'secret_key', label: 'Secret key', type: 'secret', when: (v) => v.type === 'vendor' },
+          { key: 'verify_url', label: 'Verification url', type: 'text', when: (v) => v.type === 'vendor' },
+          { key: 'widget_script_url', label: 'Widget script', type: 'text', when: (v) => v.type === 'vendor' },
+          { key: 'widget_html', label: 'Widget html', type: 'textarea', rows: 3, mono: true, when: (v) => v.type === 'vendor' },
+          { key: 'response_field', label: 'Response field', type: 'text', when: (v) => v.type === 'vendor' },
         ],
       },
       {
@@ -636,7 +636,7 @@ export const SCHEMAS = {
     create: [
       { key: 'name', label: 'Name', type: 'text', placeholder: 'ClamAV' },
       {
-        key: 'kind',
+        key: 'type',
         label: 'Protocol',
         type: 'select',
         options: [
@@ -652,15 +652,15 @@ export const SCHEMAS = {
         title: 'Scanner',
         description: 'Check it with the test button of the list: EICAR must come back infected and a plain file clean.',
         fields: [
-          { key: 'kind', label: 'Protocol', type: 'select', options: ['clamd', 'icap'].map((v) => ({ value: v, label: v })) },
+          { key: 'type', label: 'Protocol', type: 'select', options: ['clamd', 'icap'].map((v) => ({ value: v, label: v })) },
           { key: 'host', label: 'Host', type: 'text' },
           { key: 'port', label: 'Port', type: 'number', help: '3310 for clamd, 1344 for ICAP' },
-          { key: 'service', label: 'ICAP service', type: 'text', when: (v) => v.kind === 'icap', help: 'The path after the host, for instance avscan' },
+          { key: 'service', label: 'ICAP service', type: 'text', when: (v) => v.type === 'icap', help: 'The path after the host, for instance avscan' },
           {
             key: 'icap_mode',
             label: 'ICAP method',
             type: 'select',
-            when: (v) => v.kind === 'icap',
+            when: (v) => v.type === 'icap',
             options: ['respmod', 'reqmod'].map((v) => ({ value: v, label: v.toUpperCase() })),
           },
           { key: 'timeout_millis', label: 'Timeout (ms)', type: 'number', help: 'A scan past it is a failed scan' },
