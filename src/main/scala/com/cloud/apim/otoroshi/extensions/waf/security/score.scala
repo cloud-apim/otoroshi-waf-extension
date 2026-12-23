@@ -1,6 +1,7 @@
 package com.cloud.apim.otoroshi.extensions.waf.security
 
 import otoroshi.env.Env
+import otoroshi.next.models.ApiRef
 import otoroshi.utils.TypedMap
 import otoroshi.utils.http.RequestImplicits.*
 import otoroshi.utils.syntax.implicits.*
@@ -37,7 +38,9 @@ final case class ClientIdentity(
     ip: String,
     apikey: Option[String] = None,
     user: Option[String] = None,
-    fingerprint: Option[String] = None
+    fingerprint: Option[String] = None,
+    // on a call to an `Api`, the plan the engine selected for it, and the subscription of its key
+    apiRef: Option[ApiRef] = None
 ) {
 
   /** Ordered most specific first, so a policy can prefer banning an apikey over an address. */
@@ -69,11 +72,13 @@ object ClientIdentity {
    * given rather than assuming it is complete.
    */
   def from(request: RequestHeader, attrs: TypedMap)(using env: Env): ClientIdentity = {
+    val apikey = attrs.get(otoroshi.plugins.Keys.ApiKeyKey)
     ClientIdentity(
       ip = request.theIpAddress,
-      apikey = attrs.get(otoroshi.plugins.Keys.ApiKeyKey).map(_.clientId),
+      apikey = apikey.map(_.clientId),
       user = attrs.get(otoroshi.plugins.Keys.UserKey).map(_.email),
-      fingerprint = attrs.get(ThreatKeys.FingerprintKey)
+      fingerprint = attrs.get(ThreatKeys.FingerprintKey),
+      apiRef = apikey.flatMap(_.apiRef)
     )
   }
 }
