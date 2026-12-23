@@ -101,6 +101,11 @@ export const ops = define(
     'bans.create': { access: 'incidents:respond', method: 'POST', path: '/bans', audit: true },
     'bans.extend': { access: 'incidents:respond', method: 'POST', path: '/bans/_extend', audit: true },
     'bans.remove': { access: 'incidents:respond', method: 'POST', path: '/bans/_unban', audit: true },
+
+    // the attacks told by what their requests have in common, and the temporary rules of its routes against them
+    'patterns.list': { access: 'activity:read', method: 'GET', path: '/patterns' },
+    'patterns.decide': { access: 'incidents:respond', method: 'POST', path: '/patterns/:pid/_decide', audit: true },
+    'patterns.ask': { access: 'incidents:respond', method: 'POST', path: '/patterns/:pid/_ask', audit: true },
   },
   PERMISSIONS
 );
@@ -165,9 +170,11 @@ export const globalOps = define(
     'security.challengePresets': { access: 'admin:read', method: 'GET', path: security('_challenge_presets') },
     'security.challengeFromPreset': { access: 'admin:read', method: 'POST', path: security('_challenge_from_preset') },
     'security.contractCheck': { access: 'admin:read', method: 'POST', path: security('_contract_check') },
-    // these three have the gateway reach an address
+    'security.advisorTargets': { access: 'admin:read', method: 'GET', path: security('_advisor_targets') },
+    // these four have the gateway reach an address
     'security.alertTest': { access: 'admin', method: 'POST', path: security('_alert_test'), audit: true },
     'security.scannerTest': { access: 'admin', method: 'POST', path: security('_scanner_test'), audit: true },
+    'security.advisorTest': { access: 'admin', method: 'POST', path: security('_advisor_test'), audit: true },
     'security.contractFetch': { access: 'admin', method: 'POST', path: security('_contract_fetch'), audit: true },
 
     // reputation sources

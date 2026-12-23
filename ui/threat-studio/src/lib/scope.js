@@ -21,6 +21,7 @@ export const WORKSPACE_KINDS = [
   'bot-policies',
   'malware-scanners',
   'api-contracts',
+  'threat-advisors',
 ];
 
 const withStudio = (item) =>

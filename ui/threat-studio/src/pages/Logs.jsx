@@ -47,6 +47,7 @@ const CATEGORIES = [
   { value: 'traffic', label: 'Traffic' },
   { value: 'objects', label: 'Objects' },
   { value: 'api', label: 'API contract' },
+  { value: 'patterns', label: 'Attack patterns' },
 ];
 
 const ACTIONS = [
@@ -58,6 +59,7 @@ const ACTIONS = [
   { value: 'deny', label: 'Deny' },
   { value: 'ban', label: 'Ban' },
   { value: 'mask', label: 'Mask' },
+  { value: 'rule', label: 'Temporary rule' },
 ];
 
 const OUTCOMES = [

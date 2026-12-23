@@ -60,6 +60,7 @@ export const Resources = {
   geoDatabases: resource('geo-databases'),
   alertRules: resource('alert-rules'),
   malwareScanners: resource('malware-scanners'),
+  threatAdvisors: resource('threat-advisors'),
   ruleFeeds: resource('rule-feeds'),
   apiContracts: resource('api-contracts'),
   routes: {
