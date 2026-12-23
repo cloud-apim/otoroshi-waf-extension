@@ -1,3 +1,5 @@
+import { Security } from './security';
+
 
 /**
  * What the studio lets you edit, per entity.
@@ -27,6 +29,53 @@ const common = [
   { key: 'description', label: 'Description', type: 'text' },
   { key: 'enabled', label: 'Enabled', type: 'bool', help: 'A disabled entity is not consulted at all' },
   { key: 'tags', label: 'Tags', type: 'lines', rows: 2, help: 'One per line' },
+];
+
+// what the LLM extension of this gateway offers, when it is there: loaders kept out of the schema so each is one function
+const decisionModels = () => Security.advisorTargets().then((r) => r.decision_models || []);
+const llmProviders = () => Security.advisorTargets().then((r) => r.providers || []);
+
+const advisorTarget = [
+  {
+    key: 'type',
+    label: 'Type',
+    type: 'select',
+    options: [
+      { value: 'decision-model', label: 'Decision model of the LLM extension' },
+      { value: 'llm-provider', label: 'LLM provider of the LLM extension' },
+      { value: 'decision-http', label: 'Decision endpoint, by url' },
+      { value: 'chat-http', label: 'Chat completions endpoint, by url' },
+    ],
+    help: 'A decision model answers with a probability, fast and cheap. An LLM explains itself as well',
+  },
+  {
+    key: 'ref',
+    label: 'Decision model',
+    type: 'ref',
+    when: (v) => v.type === 'decision-model',
+    loader: decisionModels,
+    placeholder: 'Choose one',
+    help: 'Empty when the LLM extension is not installed on this gateway, or has none',
+  },
+  {
+    key: 'ref',
+    label: 'LLM provider',
+    type: 'ref',
+    when: (v) => v.type === 'llm-provider',
+    loader: llmProviders,
+    placeholder: 'Choose one',
+    help: 'Empty when the LLM extension is not installed on this gateway, or has none',
+  },
+  {
+    key: 'url',
+    label: 'Url',
+    type: 'text',
+    when: (v) => v.type === 'decision-http' || v.type === 'chat-http',
+    placeholder: 'https://llm.example.com/v1/chat/completions',
+    help: 'The whole url: /v1/systemone for decisions, /v1/chat/completions for an LLM',
+  },
+  { key: 'token', label: 'Token', type: 'secret', when: (v) => v.type === 'decision-http' || v.type === 'chat-http', help: 'Sent as a bearer token. A vault reference works too' },
+  { key: 'model', label: 'Model', type: 'text', help: 'Empty for the one its entity or endpoint serves by default' },
 ];
 
 export const SCHEMAS = {
@@ -511,6 +560,7 @@ export const SCHEMAS = {
           { value: 'incident', label: 'Incident — an attacker reaches a score' },
           { value: 'ban', label: 'Ban — anything bans someone' },
           { value: 'burst', label: 'Burst — a route sees many decisions at once' },
+          { value: 'pattern', label: 'Pattern — an attack is told by what its requests have in common' },
         ],
       },
       {
@@ -536,23 +586,23 @@ export const SCHEMAS = {
             key: 'trigger',
             label: 'Trigger',
             type: 'select',
-            options: ['incident', 'ban', 'burst'].map((v) => ({ value: v, label: v })),
+            options: ['incident', 'ban', 'burst', 'pattern'].map((v) => ({ value: v, label: v })),
           },
-          { key: 'min_score', label: 'Min. score', type: 'number', when: (v) => v.trigger === 'incident', help: 'The highest score the incident reached' },
+          { key: 'min_score', label: 'Min. score', type: 'number', when: (v) => v.trigger === 'incident' || v.trigger === 'pattern', help: 'The highest score the incident reached, or the score of the pattern' },
           { key: 'min_count', label: 'Min. decisions', type: 'number', when: (v) => v.trigger === 'incident' },
           { key: 'burst_threshold', label: 'Decisions', type: 'number', when: (v) => v.trigger === 'burst', help: 'On one route, within the window' },
           { key: 'burst_window_seconds', label: 'Window (s)', type: 'number', when: (v) => v.trigger === 'burst' },
-          { key: 'enforced_only', label: 'Enforced only', type: 'bool', when: (v) => v.trigger !== 'ban', help: 'Leave on: a dry run would otherwise page someone' },
+          { key: 'enforced_only', label: 'Enforced only', type: 'bool', when: (v) => v.trigger === 'incident' || v.trigger === 'burst', help: 'Leave on: a dry run would otherwise page someone' },
           {
             key: 'categories',
             label: 'Categories',
             type: 'lines',
             rows: 2,
-            when: (v) => v.trigger !== 'ban',
+            when: (v) => v.trigger === 'incident' || v.trigger === 'burst',
             help: 'threat, honeypot, fail2ban, challenge, ban, traffic, api, upload, login, objects, leakage, sensitive_data. Empty means every one',
           },
           { key: 'routes', label: 'Routes', type: 'lines', rows: 2, when: (v) => v.trigger !== 'ban', help: 'Route ids or names. Empty means every route' },
-          { key: 'cooldown_seconds', label: 'Cooldown (s)', type: 'number', help: 'One alert per attacker, ban or route within it, for the whole cluster' },
+          { key: 'cooldown_seconds', label: 'Cooldown (s)', type: 'number', help: 'One alert per attacker, ban, route or pattern within it, for the whole cluster' },
         ],
       },
       {
@@ -665,6 +715,36 @@ export const SCHEMAS = {
           },
           { key: 'timeout_millis', label: 'Timeout (ms)', type: 'number', help: 'A scan past it is a failed scan' },
           { key: 'max_file_size', label: 'Max file size', type: 'number', help: "Bytes. Keep it under what the scanner accepts: clamd's StreamMaxLength is 25 MB by default" },
+        ],
+      },
+    ],
+  },
+
+  /* ------------------------------------------------------------------ threat advisor */
+  'threat-advisors': {
+    label: 'Threat advisor',
+    create: [{ key: 'name', label: 'Name', type: 'text', placeholder: 'Jev' }, ...advisorTarget],
+    sections: [
+      { title: 'Identity', fields: common },
+      {
+        title: 'Who is asked',
+        description: 'Check it with the test button of the list: it must call a plain vulnerability scan an attack.',
+        fields: [
+          ...advisorTarget,
+          { key: 'timeout_millis', label: 'Timeout (ms)', type: 'number', help: 'Past it there is no opinion, and the detection goes on without it' },
+        ],
+      },
+      {
+        title: 'What it is asked',
+        fields: [
+          {
+            key: 'context',
+            label: 'What you know',
+            type: 'textarea',
+            rows: 6,
+            help: 'What the traffic does not say: what the API is for, who calls it in bulk, when a campaign runs. Sent with every question',
+          },
+          { key: 'threshold', label: 'Attack from', type: 'number', min: 0, max: 1, help: 'The probability from which its answer confirms the attack. Under it, the answer holds an autonomous rule back' },
         ],
       },
     ],

@@ -19,6 +19,7 @@ import { BotsPage } from './pages/Bots';
 import { ReputationPage } from './pages/Reputation';
 import { PolicyPage } from './pages/Policy';
 import { IncidentsPage } from './pages/Incidents';
+import { PatternsPage } from './pages/Patterns';
 import { SettingsPage } from './pages/Settings';
 import { FleetPage } from './pages/Fleet';
 import { FeedsPage } from './pages/Feeds';
@@ -30,6 +31,7 @@ import { RulesetsPage } from './pages/Rulesets';
 import { ClusterPage } from './pages/Cluster';
 import { AlertsPage } from './pages/Alerts';
 import { ScannersPage } from './pages/Scanners';
+import { AdvisorsPage } from './pages/Advisors';
 import { RuleFeedsPage } from './pages/RuleFeeds';
 import { ApiContractsPage } from './pages/ApiContracts';
 import { ApiPage } from './pages/Api';
@@ -67,6 +69,7 @@ const WORKSPACE_PAGES = {
   bots: BotsPage,
   reputation: ReputationPage,
   policy: PolicyPage,
+  patterns: PatternsPage,
   incidents: IncidentsPage,
   settings: SettingsPage,
 };
@@ -81,6 +84,7 @@ const GLOBAL_PAGES = {
   rulesets: RulesetsPage,
   alerts: AlertsPage,
   scanners: ScannersPage,
+  advisors: AdvisorsPage,
   rulefeeds: RuleFeedsPage,
   contracts: ApiContractsPage,
   cluster: ClusterPage,

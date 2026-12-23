@@ -113,6 +113,9 @@ object ThreatSignal {
   // block would silently fall back to its own weight instead of the policy's.
   val WafBlocked: String = "waf:blocked"
   val WafMatch: String   = "waf:match"
+
+  /** BEH-8: the source of a temporary rule's signal. What it refuses is not charged to the ledger. */
+  val PatternSource: String = "patterns"
 }
 
 /**
@@ -157,6 +160,9 @@ object ThreatKeys {
    * pick it up without the identity model depending on a module that may never be installed.
    */
   val FingerprintKey: TypedKey[String] = TypedKey[String]("cloud-apim.security.Fingerprint")
+
+  /** The name of the crawler the bot guard has proven the caller to be, whatever its policy does with it. */
+  val VerifiedBotKey: TypedKey[String] = TypedKey[String]("cloud-apim.security.VerifiedBot")
 
   /** Set by the response engine once it has acted, so nothing acts twice on the same request. */
   val DecisionKey: TypedKey[ThreatDecision] = TypedKey[ThreatDecision]("cloud-apim.security.Decision")

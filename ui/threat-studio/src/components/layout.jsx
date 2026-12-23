@@ -24,6 +24,7 @@ export const WORKSPACE_PAGES = [
   { id: 'bots', label: 'Bots', icon: 'ghost', permission: 'config:read' },
   { id: 'reputation', label: 'IP reputation', icon: 'globe', permission: 'config:read' },
   { id: 'policy', label: 'Threat policy', icon: 'gauge', permission: 'config:read' },
+  { id: 'patterns', label: 'Attack patterns', icon: 'bolt', permission: 'activity:read' },
   { id: 'incidents', label: 'Bans & incidents', icon: 'ban', permission: 'activity:read' },
   { id: 'settings', label: 'Settings', icon: 'settings', permission: 'workspace:read' },
 ];
@@ -59,6 +60,7 @@ export const GLOBAL_PAGES = [
   { id: 'rulefeeds', label: 'Rule feeds', icon: 'download' },
   { id: 'alerts', label: 'Alerts', icon: 'bell' },
   { id: 'scanners', label: 'Malware scanners', icon: 'shield' },
+  { id: 'advisors', label: 'Threat advisors', icon: 'sparkles' },
   { id: 'contracts', label: 'API contracts', icon: 'file' },
   { id: 'cluster', label: 'Cluster & state', icon: 'server' },
 ];

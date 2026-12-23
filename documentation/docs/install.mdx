@@ -152,6 +152,17 @@ otoroshi.admin-extensions.configurations.cloud-apim_extensions_waf {
       max-keys = 200000
     }
 
+    patterns {
+      // what the pattern guard counts in one go, and how many days of it are the usual traffic
+      window-seconds = 600
+      history-days = 8
+      // kinds of requests kept per route: counted on a node, shared by a node, remembered. the
+      // rest is counted together
+      max-keys-per-route = 2000
+      max-published-keys = 300
+      max-history-keys = 500
+    }
+
     objects {
       // how many consumers and kinds of object one node watches at once, a few kilobytes each
       max-keys = 20000

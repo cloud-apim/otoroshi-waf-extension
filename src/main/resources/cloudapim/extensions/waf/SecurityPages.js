@@ -1542,15 +1542,16 @@ class AlertRulesPage extends Component {
       type: 'select',
       props: {
         label: 'Trigger',
-        help: 'An incident reaching a score, a ban issued by anything, or a burst of decisions on a route',
+        help: 'An incident reaching a score, a ban issued by anything, a burst of decisions on a route, or an attack told by what its requests have in common',
         possibleValues: [
           { label: 'Incident', value: 'incident' },
           { label: 'Ban', value: 'ban' },
           { label: 'Burst', value: 'burst' },
+          { label: 'Attack pattern', value: 'pattern' },
         ],
       },
     },
-    min_score: { type: 'number', props: { label: 'Min. score', help: 'Incident: the highest score of the incident' } },
+    min_score: { type: 'number', props: { label: 'Min. score', help: 'Incident: the highest score of the incident. Attack pattern: its score' } },
     min_count: { type: 'number', props: { label: 'Min. decisions', help: 'Incident: how many decisions it folds' } },
     enforced_only: { type: 'bool', props: { label: 'Enforced only', help: 'Incident and burst: count only what was enforced' } },
     categories: { type: 'array', props: { label: 'Categories', help: 'threat, honeypot, fail2ban, challenge, ban, traffic, api, upload, login, objects, leakage, sensitive_data. Empty means every one' } },
@@ -1706,6 +1707,104 @@ class MalwareScannersPage extends Component {
       itemUrl: (i) => `/bo/dashboard/extensions/cloud-apim/waf/scanners/edit/${i.id}`,
       showActions: true, showLink: true, rowNavigation: true, extractKey: (i) => i.id, export: true,
       kubernetesKind: 'waf.extensions.cloud-apim.com/MalwareScanner',
+    }, null);
+  }
+}
+
+class ThreatAdvisorTest extends Component {
+  state = { result: null, busy: false };
+  send = () => {
+    this.setState({ busy: true, result: null });
+    securityCall('/_advisor_test', { advisor: this.props.rawValue }).then((r) => this.setState({ busy: false, result: r }));
+  };
+  describe = (r) => {
+    if (r.error) return r.error;
+    const a = r.advice || {};
+    return 'It puts a plain vulnerability scan at ' + Math.round((a.probability || 0) * 100) + '% to be an attack' + (a.kind ? ' (' + a.kind + ')' : '') + '. ' + (a.explanation || '');
+  };
+  render() {
+    const r = this.state.result;
+    return React.createElement(
+      'div',
+      { className: 'row mb-3' },
+      React.createElement('label', { className: 'col-xs-12 col-sm-2 col-form-label' }, 'Test'),
+      React.createElement(
+        'div',
+        { className: 'col-sm-10' },
+        suiteNotice('advisortest', 'info', 'Asks about a made up vulnerability scan, which must be called an attack. The advisor as it is in this form, saved or not.'),
+        React.createElement(
+          'button',
+          { className: 'btn btn-sm btn-success', type: 'button', onClick: this.send, disabled: this.state.busy },
+          React.createElement('i', { className: 'fas fa-vial' }, null),
+          this.state.busy ? ' Asking...' : ' Ask it'
+        ),
+        r ? suiteNotice('advisorresult', r.done ? 'success' : 'danger', this.describe(r)) : null
+      )
+    );
+  }
+}
+
+class ThreatAdvisorsPage extends Component {
+  formSchema = {
+    _loc: { type: 'location', props: {} },
+    id: { type: 'string', disabled: true, props: { label: 'Id' } },
+    name: { type: 'string', props: { label: 'Name' } },
+    description: { type: 'string', props: { label: 'Description' } },
+    metadata: { type: 'object', props: { label: 'Metadata' } },
+    tags: { type: 'array', props: { label: 'Tags' } },
+    enabled: { type: 'bool', props: { label: 'Enabled' } },
+    type: {
+      type: 'select',
+      props: {
+        label: 'Type',
+        possibleValues: [
+          { label: 'Decision model of the LLM extension', value: 'decision-model' },
+          { label: 'LLM provider of the LLM extension', value: 'llm-provider' },
+          { label: 'Decision endpoint, by url', value: 'decision-http' },
+          { label: 'Chat completions endpoint, by url', value: 'chat-http' },
+        ],
+      },
+    },
+    ref: { type: 'string', props: { label: 'Entity id', help: 'The id of the decision model or of the provider, for the two kinds of the LLM extension' } },
+    url: { type: 'string', props: { label: 'Url', help: 'The whole url, for the two others: /v1/systemone or /v1/chat/completions' } },
+    token: { type: 'string', props: { label: 'Token', type: 'password', help: 'Sent as a bearer token to the url. A vault reference works too' } },
+    model: { type: 'string', props: { label: 'Model', help: 'Empty for the one its entity or endpoint serves by default' } },
+    context: { type: 'text', props: { label: 'What you know', help: 'What the traffic does not say: what the API is for, who calls it in bulk, when a campaign runs' } },
+    threshold: { type: 'number', props: { label: 'Attack from', help: 'The probability, from 0 to 1, from which its answer confirms the attack' } },
+    timeout_millis: { type: 'number', props: { label: 'Timeout', suffix: 'ms' } },
+    test: { type: ThreatAdvisorTest, props: {} },
+  };
+  columns = [
+    { title: 'Name', filterId: 'name', content: (i) => i.name },
+    { title: 'Enabled', content: (i) => (i.enabled ? 'Yes' : 'No'), style: { textAlign: 'center', width: 80 } },
+    { title: 'Type', content: (i) => i.type, style: { width: 140 } },
+    { title: 'Asks', content: (i) => (i.type.endsWith('-http') ? i.url : i.ref) },
+  ];
+  formFlow = [
+    '_loc', 'id', 'name', 'description', '>>>Metadata and tags', 'tags', 'metadata',
+    '<<<Who is asked', 'enabled', 'type', 'ref', 'url', 'token', 'model', 'timeout_millis',
+    '<<<What it is asked', 'context', 'threshold', 'test',
+  ];
+  componentDidMount() { this.props.setTitle('Threat advisors'); }
+  client = BackOfficeServices.apisClient('waf.extensions.cloud-apim.com', 'v1', 'threat-advisors');
+  render() {
+    return React.createElement(Table, {
+      parentProps: this.props,
+      selfUrl: 'extensions/cloud-apim/waf/advisors',
+      defaultTitle: 'All threat advisors',
+      defaultValue: () => ({
+        id: 'threat-advisor_' + uuid(), name: 'Threat advisor', description: 'A decision model or an LLM asked for its opinion on a detected attack',
+        tags: [], metadata: {}, enabled: true, type: 'decision-model', ref: '', url: '', token: '', model: '', context: '', threshold: 0.5, timeout_millis: 20000,
+      }),
+      itemName: 'Threat advisor',
+      formSchema: this.formSchema, formFlow: this.formFlow, columns: this.columns,
+      stayAfterSave: true,
+      fetchItems: () => this.client.findAll(),
+      updateItem: this.client.update, deleteItem: this.client.delete, createItem: this.client.create,
+      navigateTo: (i) => { window.location = `/bo/dashboard/extensions/cloud-apim/waf/advisors/edit/${i.id}`; },
+      itemUrl: (i) => `/bo/dashboard/extensions/cloud-apim/waf/advisors/edit/${i.id}`,
+      showActions: true, showLink: true, rowNavigation: true, extractKey: (i) => i.id, export: true,
+      kubernetesKind: 'waf.extensions.cloud-apim.com/ThreatAdvisor',
     }, null);
   }
 }
@@ -1947,6 +2046,14 @@ const SecurityFeatures = [
     icon: () => 'fa-virus-slash',
   },
   {
+    title: 'Threat advisors',
+    description: 'The models asked for an opinion on a detected attack pattern',
+    absoluteImg: '/extensions/assets/cloud-apim/extensions/waf/reputation-icon.svg',
+    link: '/extensions/cloud-apim/waf/advisors',
+    display: () => true,
+    icon: () => 'fa-brain',
+  },
+  {
     title: 'API contracts',
     description: 'OpenAPI contracts requests are checked against',
     absoluteImg: '/extensions/assets/cloud-apim/extensions/waf/reputation-icon.svg',
@@ -1980,6 +2087,7 @@ const SecuritySidebarItems = [
   { title: 'Honeypots', text: 'Paths and canary tokens', path: 'extensions/cloud-apim/waf/honeypots', icon: 'bug' },
   { title: 'Rule feeds', text: 'Packs and virtual patches', path: 'extensions/cloud-apim/waf/rulefeeds', icon: 'satellite-dish' },
   { title: 'Malware scanners', text: 'clamd and ICAP', path: 'extensions/cloud-apim/waf/scanners', icon: 'virus-slash' },
+  { title: 'Threat advisors', text: 'Decision models and LLMs', path: 'extensions/cloud-apim/waf/advisors', icon: 'brain' },
   { title: 'API contracts', text: 'OpenAPI, enforced', path: 'extensions/cloud-apim/waf/contracts', icon: 'file-code' },
   { title: 'Alert rules', text: 'Slack, Teams, PagerDuty', path: 'extensions/cloud-apim/waf/alerts', icon: 'bell' },
   { title: 'Bans & incidents', text: 'Live security state', path: 'extensions/cloud-apim/waf/security', icon: 'gavel' },
@@ -2020,6 +2128,7 @@ const SecurityRoutes = [
   ...suiteEntityRoutes('honeypots', HoneypotPoliciesPage),
   ...suiteEntityRoutes('alerts', AlertRulesPage),
   ...suiteEntityRoutes('scanners', MalwareScannersPage),
+  ...suiteEntityRoutes('advisors', ThreatAdvisorsPage),
   ...suiteEntityRoutes('contracts', ApiContractsPage),
   ...suiteEntityRoutes('rulefeeds', RuleFeedsPage),
   {

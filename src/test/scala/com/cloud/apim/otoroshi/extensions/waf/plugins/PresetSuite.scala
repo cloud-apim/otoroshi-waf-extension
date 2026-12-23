@@ -64,7 +64,7 @@ class PresetSuite extends munit.FunSuite {
   }
 
   test("every emitted slot carries an index, or the ordering guarantee is void") {
-    chain(full.copy(fail2ban = true, errorLeakage = true, sensitiveData = true, uploads = true, login = true, traffic = true, objects = true, apiContract = true)).foreach { i =>
+    chain(full.copy(fail2ban = true, errorLeakage = true, sensitiveData = true, uploads = true, login = true, traffic = true, objects = true, apiContract = true, patterns = true)).foreach { i =>
       val indexed = i.pluginIndex.exists(p => p.validateAccess.isDefined || p.transformRequest.isDefined || p.transformResponse.isDefined)
       assert(indexed, s"${i.plugin} was emitted without a plugin index")
     }
@@ -143,6 +143,11 @@ class PresetSuite extends munit.FunSuite {
       apiContract = true,
       apiContractId = Some("api-contract_1"),
       apiContractMode = "enforce",
+      patterns = true,
+      patternsMode = "autonomous",
+      patternsSensitivity = "high",
+      patternsFingerprintHeader = Some("X-JA4"),
+      patternsAdvisor = Some("threat-advisor_1"),
       include = Seq("/a"),
       exclude = Seq("/b")
     )
@@ -222,6 +227,22 @@ class PresetSuite extends munit.FunSuite {
     val guard = chain(full.copy(traffic = true, trafficSensitivity = "high")).find(_.plugin == NgPluginHelper.pluginId[CloudApimTrafficGuard]).get
     assert(guard.pluginIndex.exists(_.validateAccess.isDefined))
     assertEquals((guard.config.raw \ "surge_factor").as[Double], 2.0)
+  }
+
+  test("the pattern guard is off by default, proposes once on, and runs right after the bot guard") {
+    assertEquals(CloudApimSecuritySuitePresetConfig.default.patterns, false)
+    assertEquals(names(chain(full)).contains("CloudApimPatternGuard"), false)
+    val armed  = chain(full.copy(patterns = true))
+    assertEquals(names(armed).take(4), Seq("CloudApimThreatGate", "CloudApimBotGuard", "CloudApimPatternGuard", "CloudApimIpReputation"))
+    val access = armed.flatMap(i => i.pluginIndex.flatMap(_.validateAccess))
+    assertEquals(access, access.sorted)
+    val guard  = armed.find(_.plugin == NgPluginHelper.pluginId[CloudApimPatternGuard]).get
+    assert(guard.pluginIndex.exists(_.transformResponse.isDefined), "the guard reads the status on the way back")
+    val config = CloudApimPatternGuardConfig.format.reads(guard.config.raw).get
+    assertEquals((config.mode, config.sensitivity, config.fingerprintHeader, config.advisor), ("review", "medium", None, None))
+    assertEquals(CloudApimPatternGuardConfig.format.reads(CloudApimPatternGuardConfig(mode = "autonomous", learningHours = 0.5, minRequests = 50L, advisor = Some("a")).json).get,
+      CloudApimPatternGuardConfig(mode = "autonomous", learningHours = 0.5, minRequests = 50L, advisor = Some("a")))
+    assertEquals(CloudApimPatternGuardConfig(learningHours = 24.0).settings(600000L).detector.learningWindows, 144)
   }
 
   test("the object guard is off by default, sits between the login guard and the response, and reads the status") {

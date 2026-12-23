@@ -62,6 +62,7 @@ cost of being wrong drops by an order of magnitude.
 | [Bot guard](../bots/crawlers.mdx) | `bot:impersonator:<name>`, `bot:<category>:<name>` | 60 for a forged crawler, the rule's weight for a category |
 | [Honeypots](../bots/honeypots.mdx) | `honeypot:<path or token>` | 100 by default |
 | [Traffic guard](./traffic.mdx) | `traffic:route_surge`, `source_surge`, `consumer_surge`, `asn_surge` | 40 (30 for a network), more past twice and four times the threshold; a route's surge never more |
+| [Pattern guard](./patterns.mdx) | `patterns:rule`, for a request a temporary rule matches | 80, the `rule_weight`, never charged to the ledger |
 | [Login guard](../bots/login.mdx) | `login:credential_stuffing`, `password_spraying`, `account_under_attack`, `breached_password` | 50, 70, 40, 20, more past twice the threshold |
 | [Upload guard](../waf/uploads.mdx) | `upload:<reason>` | from 10 (too many files) to 80 (polyglot, zip slip) |
 | [Object guard](../api/objects.mdx) | `objects:surge`, `sequential`, `enumeration`, with `contribute` | 40, 50, 50 |

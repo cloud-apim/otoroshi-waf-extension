@@ -26,6 +26,8 @@ export const Security = {
   challengeFromPreset: g('security.challengeFromPreset'),
   alertTest: g('security.alertTest'),
   scannerTest: g('security.scannerTest'),
+  advisorTest: g('security.advisorTest'),
+  advisorTargets: g('security.advisorTargets'),
   contractCheck: g('security.contractCheck'),
   contractFetch: g('security.contractFetch'),
 };
@@ -67,6 +69,13 @@ export const workspaceLearning = (wsId) => ({
   discard: (body) => backend.run('learning.discard', wsId, { body }),
   report: (body) => backend.run('learning.report', wsId, { body }),
   apply: (body) => backend.run('learning.apply', wsId, { body }),
+});
+
+/** BEH-7, BEH-8: the attack patterns of the workspace's routes, and the temporary rules against them. */
+export const workspacePatterns = (wsId) => ({
+  list: () => backend.run('patterns.list', wsId),
+  decide: (id, body) => backend.run('patterns.decide', wsId, { pid: id, body }),
+  ask: (id) => backend.run('patterns.ask', wsId, { pid: id, body: {} }),
 });
 
 /** The callers seen on the workspace's routes, and what it may do about them. */

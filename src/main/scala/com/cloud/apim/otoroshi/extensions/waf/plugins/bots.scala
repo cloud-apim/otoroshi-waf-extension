@@ -79,6 +79,7 @@ class CloudApimBotGuard extends NgAccessValidator {
                 val identity = ThreatSupport.identityOf(ctx.request, ctx.attrs)
                 val verdict  = if (policy.verifyKnownBots) mod.botVerifier.check(identity.ip, sig) else BotVerdict.Unknown
                 val rule     = policy.ruleFor(sig)
+                if (verdict == BotVerdict.Verified) ctx.attrs.put(ThreatKeys.VerifiedBotKey -> sig.name)
 
                 if (verdict == BotVerdict.Impersonator) {
                   // a demonstrated lie, not a heuristic

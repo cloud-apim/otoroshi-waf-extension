@@ -20,6 +20,7 @@ description: Every plugin the extension registers, and where each one is configu
 | Cloud APIM Threat Protection - Fail2ban | `NgAccessValidator` + `NgRequestTransformer` | A route |
 | Cloud APIM Threat Protection - Honeypot (Incoming Request Validator) | `NgIncomingRequestValidator` | The global configuration |
 | Cloud APIM Threat Protection - Traffic guard | `NgAccessValidator` | A route. See [traffic guard](../fabric/traffic.mdx) |
+| Cloud APIM Threat Protection - Pattern guard | `NgAccessValidator` + `NgRequestTransformer` | A route. See [pattern guard](../fabric/patterns.mdx) |
 | Cloud APIM Threat Protection - Upload guard | `NgRequestTransformer` | A route. See [upload guard](../waf/uploads.mdx) |
 | Cloud APIM Threat Protection - Login guard | `NgRequestTransformer` | A route. See [login guard](../bots/login.mdx) |
 | Cloud APIM Threat Protection - Object guard | `NgRequestTransformer` | A route. See [object guard](../api/objects.mdx) |
@@ -36,17 +37,18 @@ The fabric plugins are position-sensitive:
 ```
 1. Threat gate                  refuse callers already banned, before anything is inspected
 2. Bot guard                    identify and verify crawlers
-3. IP reputation                contribute reputation signals
-4. Fail2ban                     enforce its own bans; count failures on the way back out
-5. Traffic guard                score a surge away from the learned traffic
-6. API contract                 check the request against the OpenAPI contract; the response too, when asked
-7. Cloud APIM WAF               inspect the payload
-8. Upload guard                 judge every uploaded file by what it is
-9. Login guard                  score stuffing, spraying and attacks on an account; count failures on the way back
-10. Object guard                count each consumer's objects, hold it to its budget; read the status on the way back
-11. Threat response             read the accumulated score, apply one tier
-12. Error leakage guard         on the way back, replace what leaks with a neutral error
-13. Sensitive data guard        then mask card numbers, IBANs, identifiers and secrets in place
+3. Pattern guard                count each request by what it is made of, score one a temporary rule matches
+4. IP reputation                contribute reputation signals
+5. Fail2ban                     enforce its own bans; count failures on the way back out
+6. Traffic guard                score a surge away from the learned traffic
+7. API contract                 check the request against the OpenAPI contract; the response too, when asked
+8. Cloud APIM WAF               inspect the payload
+9. Upload guard                 judge every uploaded file by what it is
+10. Login guard                 score stuffing, spraying and attacks on an account; count failures on the way back
+11. Object guard                count each consumer's objects, hold it to its budget; read the status on the way back
+12. Threat response             read the accumulated score, apply one tier
+13. Error leakage guard         on the way back, replace what leaks with a neutral error
+14. Sensitive data guard        then mask card numbers, IBANs, identifiers and secrets in place
 ```
 
 The response plugin must come **after** the WAF, or it reads a score the WAF has not contributed to
