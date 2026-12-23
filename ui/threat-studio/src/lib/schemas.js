@@ -599,7 +599,7 @@ export const SCHEMAS = {
             type: 'lines',
             rows: 2,
             when: (v) => v.trigger === 'incident' || v.trigger === 'burst',
-            help: 'threat, honeypot, fail2ban, challenge, ban, traffic, api, upload, login, objects, leakage, sensitive_data. Empty means every one',
+            help: 'threat, bot, honeypot, fail2ban, challenge, ban, traffic, api, upload, login, objects, leakage, sensitive_data. Empty means every one',
           },
           { key: 'routes', label: 'Routes', type: 'lines', rows: 2, when: (v) => v.trigger !== 'ban', help: 'Route ids or names. Empty means every route' },
           { key: 'cooldown_seconds', label: 'Cooldown (s)', type: 'number', help: 'One alert per attacker, ban, route or pattern within it, for the whole cluster' },
