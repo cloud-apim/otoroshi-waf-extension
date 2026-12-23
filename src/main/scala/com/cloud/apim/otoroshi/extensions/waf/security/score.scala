@@ -192,6 +192,18 @@ object ThreatBus {
     next
   }
 
+  /**
+   * Keeps the last word of each detector, when some ran twice on this request.
+   *
+   * Two signals of the same source with the same tag are one observation made twice, not two reasons
+   * to distrust the caller.
+   */
+  def dropRepeated(attrs: TypedMap): Unit =
+    attrs.get(ThreatKeys.ScoreKey).foreach { score =>
+      val kept = score.signals.reverse.distinctBy(s => (s.source, s.tag)).reverse
+      if (kept.size < score.signals.size) attrs.put(ThreatKeys.ScoreKey -> score.copy(signals = kept))
+    }
+
   def contributeAll(attrs: TypedMap, identity: ClientIdentity, signals: Seq[ThreatSignal]): ThreatScore = {
     val next = signals.foldLeft(attrs.get(ThreatKeys.ScoreKey).getOrElse(ThreatScore.empty(identity)))((acc, signal) => acc.withSignal(signal))
     attrs.put(ThreatKeys.ScoreKey -> next)

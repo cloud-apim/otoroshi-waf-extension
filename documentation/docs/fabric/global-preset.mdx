@@ -171,6 +171,13 @@ second one reading a score the first has already acted on.
 
 A slot that is present but **disabled** protects nothing, so it does not hold the table back.
 
+The same goes for a **plan** of an `Api` that carries the preset, and for an apikey with fabric plugins
+of its own: the WAF, the threat response and the policy are the ones of the plan. One thing differs,
+since the plan is only known once the caller is identified. The guards that run before that, the
+threat gate, bot guard, IP reputation, fail2ban and traffic guard of the table, still run on these
+calls, and can refuse them. They are also what protects an `Api` from the callers it never
+identifies. What such a guard reports is counted once in the score when the plan runs it as well.
+
 Set `skip_protected_routes` to `false` to let the table win instead — and then make sure the routes
 concerned carry no fabric plugin of their own.
 

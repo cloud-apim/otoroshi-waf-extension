@@ -1,11 +1,12 @@
 package otoroshi_plugins.com.cloud.apim.otoroshi.extensions.waf.plugins
 
+import com.cloud.apim.otoroshi.extensions.waf.security.ThreatBus
 import com.github.blemale.scaffeine.{Cache, Scaffeine}
 import otoroshi.api.OtoroshiEnvHolder
 import otoroshi.env.Env
 import otoroshi.next.models.{NgPluginInstance, NgPlugins, NgRoute}
 import otoroshi.next.plugins.api.*
-import otoroshi.utils.JsonPathValidator
+import otoroshi.utils.{JsonPathValidator, TypedMap}
 import otoroshi.utils.syntax.implicits.*
 import play.api.libs.json.*
 
@@ -199,8 +200,10 @@ object CloudApimSecuritySuiteGlobalPresetConfig {
     NgPluginHelper.pluginId[CloudApimThreatResponse]
   )
 
-  def carriesOwnProtection(route: NgRoute): Boolean =
-    route.plugins.slots.exists(slot => slot.enabled && fabric.contains(slot.plugin))
+  def carriesOwnProtection(route: NgRoute): Boolean = carriesOwnProtection(route.plugins)
+
+  def carriesOwnProtection(plugins: NgPlugins): Boolean =
+    plugins.slots.exists(slot => slot.enabled && fabric.contains(slot.plugin))
 
   val format: Format[CloudApimSecuritySuiteGlobalPresetConfig] =
     new Format[CloudApimSecuritySuiteGlobalPresetConfig] {
@@ -337,6 +340,10 @@ object CloudApimSecuritySuiteGlobalPresetConfig {
  * end up with two rule engines and two threat responses, the second one reading a score the first
  * has already acted on.
  *
+ * So is a call whose consumer brings the fabric, in the plan of an `Api` or in the plugins of its
+ * apikey. That one is only known once the caller is: the guards of the access phase have run for the
+ * table by then, and the table leaves the rest of the call to the plan.
+ *
  * What it does not change: the expansion itself is delegated to the route-level preset, so both
  * produce the exact same chain with the exact same ordering indices, and the honeypot and the
  * incoming-request-validator variants remain out of reach for either — those run before routing,
@@ -370,7 +377,11 @@ class CloudApimSecuritySuiteGlobalPreset extends NgPresetPlugin {
     val hash       = ctx.config.hashCode()
     val config     = CloudApimSecuritySuiteGlobalPreset.configOf(hash, ctx.config)
     val resolve    = (expr: String) => expr.evaluateEl(ctx.attrs)
-    if (config.routeOnly) {
+    if (config.skipProtectedRoutes && CloudApimSecuritySuiteGlobalPreset.consumerBringsProtection(ctx.attrs)) {
+      // the guards of the access phase ran for the table, then again for the plan
+      ThreatBus.dropRepeated(ctx.attrs)
+      Seq.empty
+    } else if (config.routeOnly) {
       CloudApimSecuritySuiteGlobalPreset.decisions
         .get(
           s"${CloudApimSecuritySuiteGlobalPreset.cacheKeyOf(ctx.route)}::$hash",
@@ -399,6 +410,18 @@ class CloudApimSecuritySuiteGlobalPreset extends NgPresetPlugin {
 }
 
 object CloudApimSecuritySuiteGlobalPreset {
+
+  /**
+   * Whether the consumer of this call brings the fabric, in its plan or in the plugins of its apikey.
+   *
+   * Otoroshi composes that chain once it knows the caller, then expands the global plugins again on
+   * the result: false the first time, whatever the plans of the `Api` carry.
+   */
+  def consumerBringsProtection(attrs: TypedMap)(using env: Env): Boolean =
+    attrs
+      .get(otoroshi.plugins.Keys.ApiKeyKey)
+      .flatMap(_.pluginFlow(env))
+      .exists(flow => CloudApimSecuritySuiteGlobalPresetConfig.carriesOwnProtection(flow.plugins))
 
   // Otoroshi expands presets on every request and caches nothing of it, and this one is read for
   // every route of the fleet. Both caches follow the five seconds of Otoroshi's own cachedConfig, so
