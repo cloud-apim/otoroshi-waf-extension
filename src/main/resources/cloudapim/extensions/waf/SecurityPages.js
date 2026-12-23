@@ -1289,10 +1289,10 @@ class ChallengeProvidersPage extends Component {
     metadata: { type: 'object', props: { label: 'Metadata' } },
     tags: { type: 'array', props: { label: 'Tags' } },
     enabled: { type: 'bool', props: { label: 'Enabled' } },
-    kind: {
+    type: {
       type: 'select',
       props: {
-        label: 'Kind',
+        label: 'Type',
         help: 'pow is self-contained: no third party, no external script, no personal data',
         possibleValues: [{ label: 'Proof of work (built in)', value: 'pow' }, { label: 'Vendor widget', value: 'vendor' }],
       },
@@ -1316,12 +1316,12 @@ class ChallengeProvidersPage extends Component {
   };
   columns = [
     { title: 'Name', filterId: 'name', content: (i) => i.name },
-    { title: 'Kind', filterId: 'kind', content: (i) => i.kind, style: { width: 100 } },
+    { title: 'Type', filterId: 'type', content: (i) => i.type, style: { width: 100 } },
     { title: 'Enabled', content: (i) => (i.enabled ? 'Yes' : 'No'), style: { textAlign: 'center', width: 80 } },
   ];
   formFlow = [
     '_loc', 'id', 'name', 'description', '>>>Metadata and tags', 'tags', 'metadata',
-    '<<<Challenge', 'enabled', 'kind', 'title', 'message',
+    '<<<Challenge', 'enabled', 'type', 'title', 'message',
     '>>>Proof of work', 'difficulty_floor', 'difficulty_ceiling', 'challenge_ttl_seconds',
     '>>>Clearance', 'clearance_ttl_seconds', 'cookie_name', 'secret', 'bind_ip', 'bind_ua',
     '>>>Vendor widget', 'widget_script_url', 'widget_html', 'response_field', 'verify_url', 'site_key', 'secret_key',
@@ -1336,7 +1336,7 @@ class ChallengeProvidersPage extends Component {
       defaultValue: () => ({
         id: 'challenge-provider_' + uuid(), name: 'Proof of work',
         description: 'Self-contained proof-of-work challenge, no third party involved',
-        tags: [], metadata: {}, enabled: true, kind: 'pow',
+        tags: [], metadata: {}, enabled: true, type: 'pow',
         difficulty_floor: 18, difficulty_ceiling: 24, challenge_ttl_seconds: 300,
         clearance_ttl_seconds: 1800, cookie_name: 'cloud-apim-clearance', secret: '',
         bind_ip: true, bind_ua: true, widget_script_url: '', widget_html: '', response_field: '',
@@ -1660,7 +1660,7 @@ class MalwareScannersPage extends Component {
     metadata: { type: 'object', props: { label: 'Metadata' } },
     tags: { type: 'array', props: { label: 'Tags' } },
     enabled: { type: 'bool', props: { label: 'Enabled' } },
-    kind: {
+    type: {
       type: 'select',
       props: { label: 'Protocol', possibleValues: [{ label: 'clamd (ClamAV)', value: 'clamd' }, { label: 'ICAP', value: 'icap' }] },
     },
@@ -1678,12 +1678,12 @@ class MalwareScannersPage extends Component {
   columns = [
     { title: 'Name', filterId: 'name', content: (i) => i.name },
     { title: 'Enabled', content: (i) => (i.enabled ? 'Yes' : 'No'), style: { textAlign: 'center', width: 80 } },
-    { title: 'Protocol', content: (i) => i.kind, style: { width: 90 } },
+    { title: 'Protocol', content: (i) => i.type, style: { width: 90 } },
     { title: 'At', content: (i) => i.host + ':' + i.port },
   ];
   formFlow = [
     '_loc', 'id', 'name', 'description', '>>>Metadata and tags', 'tags', 'metadata',
-    '<<<Scanner', 'enabled', 'kind', 'host', 'port', 'service', 'icap_mode', 'timeout_millis', 'max_file_size', 'test',
+    '<<<Scanner', 'enabled', 'type', 'host', 'port', 'service', 'icap_mode', 'timeout_millis', 'max_file_size', 'test',
   ];
   componentDidMount() { this.props.setTitle('Malware scanners'); }
   client = BackOfficeServices.apisClient('waf.extensions.cloud-apim.com', 'v1', 'malware-scanners');
@@ -1694,7 +1694,7 @@ class MalwareScannersPage extends Component {
       defaultTitle: 'All malware scanners',
       defaultValue: () => ({
         id: 'malware-scanner_' + uuid(), name: 'ClamAV', description: 'The local clamd, over its TCP socket',
-        tags: [], metadata: {}, enabled: true, kind: 'clamd', host: '127.0.0.1', port: 3310, service: 'avscan',
+        tags: [], metadata: {}, enabled: true, type: 'clamd', host: '127.0.0.1', port: 3310, service: 'avscan',
         icap_mode: 'respmod', timeout_millis: 30000, max_file_size: 26214400,
       }),
       itemName: 'Malware scanner',

@@ -77,6 +77,20 @@ object ChallengeProvider {
 
   val kinds: Seq[String] = Seq("pow", "vendor")
 
+  /**
+   * `kind` is where it was stored before `type`, and where a save from the backoffice left the kind of
+   * the entity instead: such a provider is a vendor one when it carries anything only a vendor has.
+   */
+  private def kindOf(json: JsValue): String = {
+    def vendor: Boolean = Seq("preset_ref", "verify_url", "widget_script_url")
+      .exists(f => json.select(f).asOpt[String].exists(_.trim.nonEmpty))
+    Seq("type", "kind")
+      .flatMap(f => json.select(f).asOpt[String])
+      .map(_.trim.toLowerCase)
+      .find(kinds.contains)
+      .getOrElse(if (vendor) "vendor" else "pow")
+  }
+
   val format: Format[ChallengeProvider] = new Format[ChallengeProvider] {
     override def writes(o: ChallengeProvider): JsValue = o.location.jsonWithKey ++ Json.obj(
       "id"                    -> o.id,
@@ -85,7 +99,8 @@ object ChallengeProvider {
       "metadata"              -> o.metadata,
       "tags"                  -> JsArray(o.tags.map(JsString.apply)),
       "enabled"               -> o.enabled,
-      "kind"                  -> o.kind,
+      // not `kind`: the admin api of Otoroshi writes the kind of the entity there, over ours
+      "type"                  -> o.kind,
       "difficulty_floor"      -> o.difficultyFloor,
       "difficulty_ceiling"    -> o.difficultyCeiling,
       "challenge_ttl_seconds" -> o.challengeTtlSeconds,
@@ -114,7 +129,7 @@ object ChallengeProvider {
         metadata = json.select("metadata").asOpt[Map[String, String]].getOrElse(Map.empty),
         tags = json.select("tags").asOpt[Seq[String]].getOrElse(Seq.empty),
         enabled = json.select("enabled").asOpt[Boolean].getOrElse(true),
-        kind = json.select("kind").asOpt[String].getOrElse("pow"),
+        kind = kindOf(json),
         difficultyFloor = json.select("difficulty_floor").asOpt[Int].getOrElse(18),
         difficultyCeiling = json.select("difficulty_ceiling").asOpt[Int].getOrElse(24),
         challengeTtlSeconds = json.select("challenge_ttl_seconds").asOpt[Long].getOrElse(300L),

@@ -78,7 +78,7 @@ The checks above find files pretending to be something else. An antivirus finds 
 exactly what they claim and still malicious, and a procurement checklist usually asks for one. A
 **malware scanner** (`MalwareScanner`) is an antivirus the guard hands every uploaded file to:
 
-| `kind` | Protocol | Port |
+| `type` | Protocol | Port |
 |---|---|---|
 | `clamd` | ClamAV's `INSTREAM`, on its TCP socket | `3310` |
 | `icap` | ICAP (RFC 3507), `RESPMOD` or `REQMOD`, at `service`: what most enterprise antivirus products expose | `1344` |
@@ -106,7 +106,7 @@ alone would miss.
 ```json
 {
   "name": "ClamAV",
-  "kind": "clamd",
+  "type": "clamd",
   "host": "clamav.internal",
   "port": 3310,
   "timeout_millis": 30000,

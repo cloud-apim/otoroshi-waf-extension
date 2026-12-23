@@ -172,7 +172,7 @@ class UploadIT extends munit.FunSuite {
   private def scanner(id: String, port: Int): String = {
     val res = Gateway.post(
       "/apis/waf.extensions.cloud-apim.com/v1/malware-scanners",
-      Json.obj("id" -> id, "name" -> id, "kind" -> "clamd", "host" -> "127.0.0.1", "port" -> port, "timeout_millis" -> 3000)
+      Json.obj("id" -> id, "name" -> id, "type" -> "clamd", "host" -> "127.0.0.1", "port" -> port, "timeout_millis" -> 3000)
     )
     assert(res.status < 300, res.body)
     Await.result(ext.security.syncStates(), 30.seconds)

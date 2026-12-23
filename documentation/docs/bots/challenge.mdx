@@ -14,7 +14,7 @@ asymmetry is the whole point.
 
 ## Proof of work, built in
 
-The default kind is `pow` and it involves nobody else: the browser computes a hashcash-style
+The default type is `pow` and it involves nobody else: the browser computes a hashcash-style
 SHA-256 puzzle, we verify the answer, and a signed cookie grants clearance for a while.
 
 No third-party service. No external script. No personal data. No consent banner. That is what makes
@@ -73,7 +73,7 @@ the answer. Challenges belong in front of public routes.
 *Every preset is created disabled until you paste your own keys in, and each is labelled with where
 it runs — which for a European deployment is usually the deciding factor.*
 
-For deployments whose procurement requires a named product. Set the kind to `vendor` and fill in a
+For deployments whose procurement requires a named product. Set the type to `vendor` and fill in a
 widget script, the response field name, a siteverify URL and your keys.
 
 There is deliberately **no per-vendor code**: a vendor is a handful of URLs and field names, which
@@ -84,7 +84,7 @@ quietly rot.
 
 | Preset | Operated from | Note |
 |---|---|---|
-| Friendly Captcha | Germany (Munich) | Proof-of-work based, GDPR by default — the closest commercial equivalent to the built-in kind |
+| Friendly Captcha | Germany (Munich) | Proof-of-work based, GDPR by default — the closest commercial equivalent to the built-in one |
 | captcha.eu | Austria | Endpoints are not shipped: take them from your dashboard |
 | Cloudflare Turnstile | United States | Strong behavioural signals; check your privacy posture |
 | hCaptcha | United States | |
