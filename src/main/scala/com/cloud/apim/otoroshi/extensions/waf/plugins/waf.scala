@@ -3,7 +3,7 @@ package otoroshi_plugins.com.cloud.apim.otoroshi.extensions.waf.plugins
 import com.cloud.apim.otoroshi.extensions.waf.body.{BodyEncoding, BodyPrefix, BodyReader, DecodedBody, DecompressionBreach, ResponseBody}
 import com.cloud.apim.otoroshi.extensions.waf.entities.CloudApimWafConfig
 import com.cloud.apim.otoroshi.extensions.waf.security.{ClientIdentity, ThreatBus, ThreatSignal}
-import com.cloud.apim.otoroshi.extensions.waf.rules.{SharedWafEngine, WafExchange}
+import com.cloud.apim.otoroshi.extensions.waf.rules.{RuleCatalog, SharedWafEngine, WafExchange}
 import com.cloud.apim.seclang.impl.utils.StatusCodes
 import com.cloud.apim.seclang.model.{Disposition, EngineResult, MatchEvent, RequestContext}
 import org.apache.pekko.stream.Materializer
@@ -162,15 +162,23 @@ object CloudApimWafConfigRef {
  */
 object CloudApimWafFabric {
 
-  /** Pure: what the engine result says, with no gateway or environment involved. */
+  /**
+   * Pure: what the engine result says, with no gateway or environment involved.
+   *
+   * Only the detections count as a match, see [[RuleCatalog.isDetection]]. A block is one whatever
+   * the rule that decided it says of itself.
+   */
   def signalFor(result: EngineResult, config: CloudApimWafConfigRef): Option[ThreatSignal] = {
-    if (!config.contribute || result.events.isEmpty) None
+    val detections = result.events.filter(RuleCatalog.isDetection)
+    val block      = result.disposition match {
+      case b: Disposition.Block => Some(b)
+      case _                    => None
+    }
+    if (!config.contribute || (detections.isEmpty && block.isEmpty)) None
     else {
-      val blocked = result.disposition match {
-        case _: Disposition.Block => true
-        case _                    => false
-      }
-      val rules = result.events.flatMap(_.ruleId).distinct.take(5)
+      val blocked  = block.isDefined
+      val detected = detections.flatMap(_.ruleId).distinct.take(5)
+      val rules    = if (detected.isEmpty) block.flatMap(_.ruleId).toList else detected
       Some(
         ThreatSignal(
           source = "waf.seclang",

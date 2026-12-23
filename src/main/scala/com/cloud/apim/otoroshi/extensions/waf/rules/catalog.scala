@@ -107,6 +107,20 @@ object RuleCatalog {
   // setup, initialization and the score log: machinery, whether or not a rule of theirs has a message
   private val plumbingFamilies = Seq(900, 901, 980)
 
+  // with the evaluation of the anomaly score, which sums up the detections and is not one
+  private val notDetections = plumbingFamilies.toSet ++ Set(949, 959)
+
+  /**
+   * Whether a rule that ran detected something, told from its event alone: this is asked on every
+   * request. The core rule set reports its setup, its paranoia level gates and its scoring on every
+   * one of them, clean or not.
+   *
+   * A detection says what it detected, so a rule with no message is not one, wherever it comes from.
+   */
+  def isDetection(event: MatchEvent): Boolean =
+    event.msg.map(_.trim).exists(m => m.nonEmpty && m != "--") &&
+    !event.ruleId.exists(id => notDetections.contains(id / 1000))
+
   /**
    * `%{TX.…}` is only known at runtime, so out of context it is noise. A message that is mostly
    * placeholders (the score summaries) is cut to what it announces.
