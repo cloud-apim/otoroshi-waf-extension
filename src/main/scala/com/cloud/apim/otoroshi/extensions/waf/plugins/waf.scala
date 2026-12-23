@@ -518,7 +518,7 @@ class CloudApimWaf extends NgRequestTransformer {
         craftBlock(503, ctx.request, ctx.attrs, ctx.route, ctx.report.getDurationNow(), ctx.report.getOverheadInNow()).map(Left.apply)
       case None                                              => ctx.otoroshiRequest.rightf
       case Some(ContextualCloudApimWafConfig(engine, config)) => {
-        val payload = Json.obj("request" -> ctx.otoroshiRequest.json)
+        val payload = Json.obj("client_ip" -> ctx.request.theIpAddress, "request" -> ctx.otoroshiRequest.json)
         def deny(status: Int) = craftBlock(
           status, ctx.request, ctx.attrs, ctx.route, ctx.report.getDurationNow(), ctx.report.getOverheadInNow()
         )
@@ -587,7 +587,7 @@ class CloudApimWaf extends NgRequestTransformer {
       // turning an allowlist into a filter that excludes everything
       case Some(ContextualCloudApimWafConfig(_, config)) if !config.inspectsContentType(ctx.otoroshiResponse.contentType) => ctx.otoroshiResponse.rightf
       case Some(ContextualCloudApimWafConfig(engine, config))                                              => {
-        val payload = Json.obj("response" -> ctx.otoroshiResponse.json)
+        val payload = Json.obj("client_ip" -> ctx.request.theIpAddress, "response" -> ctx.otoroshiResponse.json)
         def deny(status: Int) = craftBlock(
           status, ctx.request, ctx.attrs, ctx.route, ctx.report.getDurationNow(), ctx.report.getOverheadInNow()
         )
@@ -674,6 +674,9 @@ class IncomingRequestValidatorCloudApimWaf extends NgIncomingRequestValidator {
     }
   }
 
+  private def payloadOf(ctx: NgIncomingRequestValidatorContext)(using env: Env): JsObject =
+    Json.obj("client_ip" -> ctx.request.theIpAddress, "request" -> JsonHelpers.requestToJson(ctx.request, ctx.attrs))
+
   private def validate(
     ctx: NgIncomingRequestValidatorContext,
     engine: WafExchange,
@@ -689,12 +692,12 @@ class IncomingRequestValidatorCloudApimWaf extends NgIncomingRequestValidator {
     )
     res.disposition match {
       case Disposition.Continue if res.events.nonEmpty =>
-        report(res, Json.obj("request" -> JsonHelpers.requestToJson(ctx.request, ctx.attrs)), true)
+        report(res, payloadOf(ctx), true)
         NgAccess.NgAllowed.vfuture
       case Disposition.Continue =>
         NgAccess.NgAllowed.vfuture
       case Disposition.Block(_, _, _) =>
-        report(res, Json.obj("request" -> JsonHelpers.requestToJson(ctx.request, ctx.attrs)), true)
+        report(res, payloadOf(ctx), true)
         NgAccess.NgDenied(Results.Forbidden("")).vfuture
     }
   }
@@ -703,6 +706,8 @@ class IncomingRequestValidatorCloudApimWaf extends NgIncomingRequestValidator {
 case class CloudApimWafTrailEvent(
   block: Option[Disposition.Block],
   events: List[MatchEvent],
+  // what was inspected, `request` or `response`, and `client_ip`: the caller as Otoroshi resolves it.
+  // What was inspected does not say it, Otoroshi takes the headers that do out of the request
   request: JsObject,
   route: Option[NgRoute],
   blocking: Boolean,

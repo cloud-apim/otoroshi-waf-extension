@@ -86,6 +86,24 @@ class SecurityEventProjectionSuite extends munit.FunSuite {
   }
 }
 
+class WafTrailEventProjectionSuite extends munit.FunSuite {
+
+  private val p     = CloudApimWafTrailEventProjection
+  private val event = Json.obj("@type" -> "CloudApimWafTrailEvent", "@id" -> "w1", "client_ip" -> "203.0.113.7")
+
+  test("the caller lands in the column of the shared contract, and stays in the raw event") {
+    val columns = p.insertSql(UserAnalyticsExporterSettings()).split("\\) VALUES").head.split("\\(", 2)(1).split(",").map(_.trim)
+    val tuple   = p.toTuple(event)
+    assertEquals(tuple.size(), columns.length)
+    assertEquals(tuple.getValue(columns.indexOf("from_ip")), "203.0.113.7")
+    assertEquals((p.strip(event) \ "client_ip").as[String], "203.0.113.7")
+  }
+
+  test("an event with no caller still produces a row") {
+    assert(p.toTuple(Json.obj("@type" -> "CloudApimWafTrailEvent")).size() > 0)
+  }
+}
+
 /**
  * The projection against a real postgresql.
  *
