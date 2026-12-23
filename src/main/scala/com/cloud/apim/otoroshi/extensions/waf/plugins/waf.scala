@@ -3,7 +3,7 @@ package otoroshi_plugins.com.cloud.apim.otoroshi.extensions.waf.plugins
 import com.cloud.apim.otoroshi.extensions.waf.body.{BodyEncoding, BodyPrefix, BodyReader, DecodedBody, DecompressionBreach, ResponseBody}
 import com.cloud.apim.otoroshi.extensions.waf.entities.CloudApimWafConfig
 import com.cloud.apim.otoroshi.extensions.waf.security.{ClientIdentity, ThreatBus, ThreatSignal}
-import com.cloud.apim.otoroshi.extensions.waf.rules.{SharedWafEngine, WafExchange}
+import com.cloud.apim.otoroshi.extensions.waf.rules.{RuleCatalog, SharedWafEngine, WafExchange}
 import com.cloud.apim.seclang.impl.utils.StatusCodes
 import com.cloud.apim.seclang.model.{Disposition, EngineResult, MatchEvent, RequestContext}
 import org.apache.pekko.stream.Materializer
@@ -162,15 +162,23 @@ object CloudApimWafConfigRef {
  */
 object CloudApimWafFabric {
 
-  /** Pure: what the engine result says, with no gateway or environment involved. */
+  /**
+   * Pure: what the engine result says, with no gateway or environment involved.
+   *
+   * Only the detections count as a match, see [[RuleCatalog.isDetection]]. A block is one whatever
+   * the rule that decided it says of itself.
+   */
   def signalFor(result: EngineResult, config: CloudApimWafConfigRef): Option[ThreatSignal] = {
-    if (!config.contribute || result.events.isEmpty) None
+    val detections = result.events.filter(RuleCatalog.isDetection)
+    val block      = result.disposition match {
+      case b: Disposition.Block => Some(b)
+      case _                    => None
+    }
+    if (!config.contribute || (detections.isEmpty && block.isEmpty)) None
     else {
-      val blocked = result.disposition match {
-        case _: Disposition.Block => true
-        case _                    => false
-      }
-      val rules = result.events.flatMap(_.ruleId).distinct.take(5)
+      val blocked  = block.isDefined
+      val detected = detections.flatMap(_.ruleId).distinct.take(5)
+      val rules    = if (detected.isEmpty) block.flatMap(_.ruleId).toList else detected
       Some(
         ThreatSignal(
           source = "waf.seclang",
@@ -510,7 +518,7 @@ class CloudApimWaf extends NgRequestTransformer {
         craftBlock(503, ctx.request, ctx.attrs, ctx.route, ctx.report.getDurationNow(), ctx.report.getOverheadInNow()).map(Left.apply)
       case None                                              => ctx.otoroshiRequest.rightf
       case Some(ContextualCloudApimWafConfig(engine, config)) => {
-        val payload = Json.obj("request" -> ctx.otoroshiRequest.json)
+        val payload = Json.obj("client_ip" -> ctx.request.theIpAddress, "request" -> ctx.otoroshiRequest.json)
         def deny(status: Int) = craftBlock(
           status, ctx.request, ctx.attrs, ctx.route, ctx.report.getDurationNow(), ctx.report.getOverheadInNow()
         )
@@ -579,7 +587,7 @@ class CloudApimWaf extends NgRequestTransformer {
       // turning an allowlist into a filter that excludes everything
       case Some(ContextualCloudApimWafConfig(_, config)) if !config.inspectsContentType(ctx.otoroshiResponse.contentType) => ctx.otoroshiResponse.rightf
       case Some(ContextualCloudApimWafConfig(engine, config))                                              => {
-        val payload = Json.obj("response" -> ctx.otoroshiResponse.json)
+        val payload = Json.obj("client_ip" -> ctx.request.theIpAddress, "response" -> ctx.otoroshiResponse.json)
         def deny(status: Int) = craftBlock(
           status, ctx.request, ctx.attrs, ctx.route, ctx.report.getDurationNow(), ctx.report.getOverheadInNow()
         )
@@ -666,6 +674,9 @@ class IncomingRequestValidatorCloudApimWaf extends NgIncomingRequestValidator {
     }
   }
 
+  private def payloadOf(ctx: NgIncomingRequestValidatorContext)(using env: Env): JsObject =
+    Json.obj("client_ip" -> ctx.request.theIpAddress, "request" -> JsonHelpers.requestToJson(ctx.request, ctx.attrs))
+
   private def validate(
     ctx: NgIncomingRequestValidatorContext,
     engine: WafExchange,
@@ -681,12 +692,12 @@ class IncomingRequestValidatorCloudApimWaf extends NgIncomingRequestValidator {
     )
     res.disposition match {
       case Disposition.Continue if res.events.nonEmpty =>
-        report(res, Json.obj("request" -> JsonHelpers.requestToJson(ctx.request, ctx.attrs)), true)
+        report(res, payloadOf(ctx), true)
         NgAccess.NgAllowed.vfuture
       case Disposition.Continue =>
         NgAccess.NgAllowed.vfuture
       case Disposition.Block(_, _, _) =>
-        report(res, Json.obj("request" -> JsonHelpers.requestToJson(ctx.request, ctx.attrs)), true)
+        report(res, payloadOf(ctx), true)
         NgAccess.NgDenied(Results.Forbidden("")).vfuture
     }
   }
@@ -695,6 +706,8 @@ class IncomingRequestValidatorCloudApimWaf extends NgIncomingRequestValidator {
 case class CloudApimWafTrailEvent(
   block: Option[Disposition.Block],
   events: List[MatchEvent],
+  // what was inspected, `request` or `response`, and `client_ip`: the caller as Otoroshi resolves it.
+  // What was inspected does not say it, Otoroshi takes the headers that do out of the request
   request: JsObject,
   route: Option[NgRoute],
   blocking: Boolean,

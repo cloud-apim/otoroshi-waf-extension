@@ -409,7 +409,7 @@ class SecurityModule(env: Env, extensionId: AdminExtensionId, configuration: Con
   def onWafDetection(event: JsValue, settings: RelaySettings): Unit = {
     val hasBlock = (event \ "block").asOpt[JsObject].isDefined
     val enforced = hasBlock && (event \ "blocking").asOpt[Boolean].getOrElse(false)
-    if (hasBlock || settings.feedLedgerOnMonitored) {
+    if (hasBlock || (settings.feedLedgerOnMonitored && WafDetectionRelay.detected(event))) {
       WafDetectionRelay.clientIp(event).foreach { ip =>
         val identity = ClientIdentity(ip = ip)
         val ref      = identity.primary

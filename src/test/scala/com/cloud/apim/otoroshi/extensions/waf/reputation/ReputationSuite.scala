@@ -1,6 +1,6 @@
 package com.cloud.apim.otoroshi.extensions.waf.reputation
 
-import play.api.libs.json.Json
+import play.api.libs.json.{JsNull, JsObject, Json}
 
 class IpParserSuite extends munit.FunSuite {
 
@@ -262,47 +262,45 @@ class CrowdSecStoreSuite extends munit.FunSuite {
 
 class WafDetectionRelaySuite extends munit.FunSuite {
 
-  private def event(request: play.api.libs.json.JsObject, block: Boolean, blocking: Boolean) = Json.obj(
-    "blocking" -> blocking,
-    "events"   -> Json.arr(Json.obj("rule_id" -> 942100, "msg" -> "SQL Injection Attack Detected", "phase" -> 2)),
-    "block"    -> (if (block) Json.obj("status" -> 403, "msg" -> "SQL Injection Attack Detected") else play.api.libs.json.JsNull),
-    "request"  -> request
+  private def rule(id: Int, msg: Option[String]) = Json.obj("rule_id" -> id, "msg" -> msg, "phase" -> 2)
+
+  // what the core rule set reports on every request, clean or not
+  private val machinery = Seq(rule(900990, None), rule(901100, None), rule(949110, Some("Inbound Anomaly Score Exceeded (Total Score: 5)")))
+  private val injection = rule(942100, Some("SQL Injection Attack Detected"))
+
+  private def event(ip: Option[String] = Some("203.0.113.7"), rules: Seq[JsObject] = machinery :+ injection, block: Boolean = true) = Json.obj(
+    "client_ip" -> ip,
+    "events"    -> rules,
+    "block"     -> (if (block) Json.obj("status" -> 403, "msg" -> "SQL Injection Attack Detected", "rule_id" -> 942100) else JsNull),
+    "request"   -> Json.obj("remote" -> "10.0.0.1", "headers" -> Json.obj("Remote-Address" -> "10.0.0.1:56136", "X-Forwarded-For" -> "192.0.2.66"))
   )
 
-  test("reads the address the incoming request validator serialises") {
-    val evt = event(Json.obj("remote" -> "203.0.113.7", "headers" -> Json.obj()), block = true, blocking = true)
-    assertEquals(WafDetectionRelay.clientIp(evt), Some("203.0.113.7"))
+  test("reads the address Otoroshi resolved, ipv4 or ipv6") {
+    assertEquals(WafDetectionRelay.clientIp(event()), Some("203.0.113.7"))
+    assertEquals(WafDetectionRelay.clientIp(event(ip = Some("2001:db8::1"))), Some("2001:db8::1"))
   }
 
-  test("falls back to the Remote-Address header the transformer carries, and drops the port") {
-    val evt = event(Json.obj("headers" -> Json.obj("Remote-Address" -> "203.0.113.7:56136")), block = true, blocking = true)
-    assertEquals(WafDetectionRelay.clientIp(evt), Some("203.0.113.7"))
-  }
-
-  test("falls back to the first X-Forwarded-For hop") {
-    val evt = event(Json.obj("headers" -> Json.obj("x-forwarded-for" -> "203.0.113.7, 10.0.0.1")), block = true, blocking = true)
-    assertEquals(WafDetectionRelay.clientIp(evt), Some("203.0.113.7"))
-  }
-
-  test("keeps an ipv6 address intact") {
-    val evt = event(Json.obj("remote" -> "2001:db8::1", "headers" -> Json.obj()), block = true, blocking = true)
-    assertEquals(WafDetectionRelay.clientIp(evt), Some("2001:db8::1"))
-  }
-
-  test("gives up rather than guessing when there is no address") {
-    assertEquals(WafDetectionRelay.clientIp(event(Json.obj("headers" -> Json.obj()), block = true, blocking = true)), None)
+  test("accuses nobody rather than the peer of the connection or a forwarded header") {
+    assertEquals(WafDetectionRelay.clientIp(event(ip = None)), None)
+    assertEquals(WafDetectionRelay.clientIp(event(ip = Some("not-an-address"))), None)
     assertEquals(WafDetectionRelay.clientIp(Json.obj()), None)
-    val garbage = event(Json.obj("remote" -> "not-an-address", "headers" -> Json.obj()), block = true, blocking = true)
-    assertEquals(WafDetectionRelay.clientIp(garbage), None)
   }
 
-  test("builds a message naming the rules that fired") {
-    val evt = event(Json.obj("remote" -> "203.0.113.7", "headers" -> Json.obj()), block = true, blocking = true)
-    val msg = WafDetectionRelay.message(evt, enforced = true)
-    assert(msg.contains("blocked"), msg)
-    assert(msg.contains("942100"), msg)
-    assert(msg.contains("SQL Injection Attack Detected"), msg)
-    assert(WafDetectionRelay.message(evt, enforced = false).contains("detected"))
+  test("a request only the machinery of the core rule set ran on holds nothing against its caller") {
+    assert(!WafDetectionRelay.detected(event(rules = machinery, block = false)))
+    assert(!WafDetectionRelay.detected(event(rules = Seq.empty, block = false)))
+    assert(WafDetectionRelay.detected(event(block = false)))
+    assert(WafDetectionRelay.detected(event(rules = machinery)))
+  }
+
+  test("builds a message naming the rules that detected something") {
+    assertEquals(WafDetectionRelay.message(event(), enforced = true), "otoroshi waf blocked a request (rules 942100): SQL Injection Attack Detected")
+    assertEquals(
+      WafDetectionRelay.message(event(block = false), enforced = false),
+      "otoroshi waf detected a request (rules 942100): SQL Injection Attack Detected"
+    )
+    // the rule of the block when no other says what it detected
+    assert(WafDetectionRelay.message(event(rules = machinery), enforced = true).contains("(rules 942100)"))
   }
 }
 

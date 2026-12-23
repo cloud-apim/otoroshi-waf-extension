@@ -1,5 +1,6 @@
 package com.cloud.apim.otoroshi.extensions.waf.reputation
 
+import com.cloud.apim.otoroshi.extensions.waf.rules.RuleCatalog
 import org.apache.pekko.actor.{Actor, Props}
 import otoroshi.env.Env
 import otoroshi.events.AnalyticEvent
@@ -38,23 +39,32 @@ object WafDetectionRelay {
     Props(new WafDetectionRelay(module, logger))
 
   /**
-   * Pulls the caller's address out of a trail event.
+   * The caller's address, as Otoroshi resolved it.
    *
-   * The two WAF plugins serialise the request differently, and a response-phase detection carries
-   * no client address at all — so this tries each known shape and gives up rather than guessing.
+   * Read from nowhere else: the peer of the connection can be a load balancer, a forwarded header can
+   * be forged, and what is done with this address is to accuse someone.
    */
-  def clientIp(event: JsValue): Option[String] = {
-    val request = (event \ "request").asOpt[JsObject].getOrElse(Json.obj())
-    val headers = (request \ "headers").asOpt[JsObject].getOrElse(Json.obj())
-    request
-      .select("remote")
+  def clientIp(event: JsValue): Option[String] =
+    event
+      .select("client_ip")
       .asOptString
-      .orElse(header(headers, "Remote-Address"))
-      .map(stripPort)
-      .orElse(header(headers, "X-Forwarded-For").map(_.split(',').head))
       .map(_.trim)
       .filter(ip => IpParser.parseV4(ip).isDefined || IpParser.parseV6(ip).isDefined)
-  }
+
+  private def detections(event: JsValue): Seq[JsValue] =
+    (event \ "events")
+      .asOpt[JsArray]
+      .map(_.value.toSeq)
+      .getOrElse(Seq.empty)
+      .filter(m => RuleCatalog.isDetection((m \ "rule_id").asOpt[Int], (m \ "msg").asOpt[String]))
+
+  /**
+   * Whether the event holds anything against its caller.
+   *
+   * Being emitted is not enough: under the core rule set every request gives one, clean or not, for the
+   * setup and scoring rules that ran on it.
+   */
+  def detected(event: JsValue): Boolean = (event \ "block").asOpt[JsObject].isDefined || detections(event).nonEmpty
 
   /** The route the detection happened on, when the event carries one. */
   def route(event: JsValue): (Option[String], Option[String]) = (
@@ -62,32 +72,16 @@ object WafDetectionRelay {
     (event \ "route" \ "name").asOpt[String]
   )
 
-  private def header(headers: JsObject, name: String): Option[String] = {
-    headers.value.collectFirst {
-      case (key, JsString(value)) if key.equalsIgnoreCase(name) && value.trim.nonEmpty => value.trim
-    }
-  }
-
-  /** `1.2.3.4:56789` keeps its address, `2001:db8::1` keeps its colons. */
-  private def stripPort(raw: String): String = {
-    val value = raw.trim
-    val idx   = value.lastIndexOf(':')
-    if (idx > 0 && value.indexOf(':') == idx && IpParser.parseV4(value.substring(0, idx)).isDefined) {
-      value.substring(0, idx)
-    } else {
-      value
-    }
-  }
-
   /** A short, human-readable reason, since it lands in a CrowdSec alert an operator will read. */
   def message(event: JsValue, enforced: Boolean): String = {
-    val matches = (event \ "events").asOpt[JsArray].map(_.value.toSeq).getOrElse(Seq.empty)
-    val rules   = matches.flatMap(m => (m \ "rule_id").asOpt[Int]).distinct.take(5)
-    val reason  = (event \ "block" \ "msg")
+    val matches  = detections(event)
+    val detected = matches.flatMap(m => (m \ "rule_id").asOpt[Int]).distinct.take(5)
+    val rules    = if (detected.isEmpty) (event \ "block" \ "rule_id").asOpt[Int].toSeq else detected
+    val reason   = (event \ "block" \ "msg")
       .asOpt[String]
       .orElse(matches.headOption.flatMap(m => (m \ "msg").asOpt[String]))
       .filter(m => m.nonEmpty && m != "--")
-    val verb    = if (enforced) "blocked" else "detected"
+    val verb     = if (enforced) "blocked" else "detected"
     val rulePart = if (rules.isEmpty) "" else s" (rules ${rules.mkString(", ")})"
     s"otoroshi waf $verb a request${rulePart}${reason.map(r => s": $r").getOrElse("")}"
   }

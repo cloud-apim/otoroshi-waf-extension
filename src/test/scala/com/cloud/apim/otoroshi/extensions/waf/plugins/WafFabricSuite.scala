@@ -1,6 +1,8 @@
 package otoroshi_plugins.com.cloud.apim.otoroshi.extensions.waf.plugins
 
-import com.cloud.apim.seclang.model.{Disposition, EngineResult, MatchEvent}
+import com.cloud.apim.seclang.model.*
+import com.cloud.apim.seclang.scaladsl.SecLang
+import com.cloud.apim.seclang.scaladsl.coreruleset.EmbeddedCRSPreset
 import play.api.libs.json.Json
 
 /**
@@ -77,5 +79,55 @@ class WafFabricSuite extends munit.FunSuite {
     val signal = CloudApimWafFabric.signalFor(result, defaults)
     assert(signal.isDefined)
     assert(!signal.get.detail.get.contains("(rules"))
+  }
+
+  private lazy val crs =
+    SecLang
+      .factory(Map("crs" -> EmbeddedCRSPreset.embedded), SecLangEngineConfig.default, DefaultNoCacheSecLangIntegration.default)
+      .engine(List("@import_preset crs", "SecRuleEngine On"))
+
+  private def get(uri: String, query: (String, String)*) = crs.evaluate(
+    RequestContext(
+      method = "GET",
+      uri = uri,
+      headers = Headers(
+        Map(
+          "Host"       -> List("api.oto.tools"),
+          "User-Agent" -> List("Mozilla/5.0 (X11; Linux x86_64)"),
+          "Accept"     -> List("application/json")
+        )
+      ),
+      query = query.map { case (k, v) => k -> List(v) }.toMap
+    ),
+    List(1, 2, 5)
+  )
+
+  test("the core rule set reports its own machinery on a clean request, and that is not a match") {
+    val result = get("/books?page=1", "page" -> "1")
+    assert(result.events.exists(_.ruleId.contains(901100)), "the setup rules are expected in the events")
+    assertEquals(CloudApimWafFabric.signalFor(result, defaults), None)
+  }
+
+  test("an injection is described by the rules that detected it") {
+    val result = get("/books?id=1", "id" -> "1' OR '1'='1' UNION SELECT password FROM users --")
+    val signal = CloudApimWafFabric.signalFor(result, defaults).get
+    assertEquals(signal.tag, "waf:blocked")
+    val rules  = signal.detail.get.split("rules ")(1).stripSuffix(")").split(", ").map(_.toInt).toSeq
+    assert(rules.contains(942100), signal.detail.get)
+    assert(rules.forall(_ / 1000 == 942), signal.detail.get)
+  }
+
+  test("the anomaly score is not a detection, and neither is a rule with no message") {
+    val scoring = MatchEvent(Some(949110), Some("Inbound Anomaly Score Exceeded"), List.empty, 2, "raw")
+    val silent  = MatchEvent(Some(1000), None, List.empty, 2, "raw")
+    val dashes  = MatchEvent(Some(1001), Some("--"), List.empty, 2, "raw")
+    assertEquals(CloudApimWafFabric.signalFor(EngineResult(Disposition.Continue, List(scoring, silent, dashes)), defaults), None)
+  }
+
+  test("a block by a rule with no message still contributes, and names that rule") {
+    val silent = MatchEvent(Some(1000), None, List.empty, 2, "raw")
+    val signal = CloudApimWafFabric.signalFor(EngineResult(Disposition.Block(403, None, Some(1000)), List(silent)), defaults).get
+    assertEquals(signal.tag, "waf:blocked")
+    assert(signal.detail.get.endsWith("(rules 1000)"), signal.detail.get)
   }
 }

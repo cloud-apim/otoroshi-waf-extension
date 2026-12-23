@@ -80,6 +80,7 @@ Emitted once per request where at least one WAF rule matched. The main signal.
   "events": [
     { "rule_id": 942100, "msg": "SQL Injection Attack Detected via libinjection", "phase": 2 }
   ],
+  "client_ip": "203.0.113.7",
   "route": { "id": "route_...", "name": "public-api" },
   "request": { "method": "GET", "uri": "/search?q=...", "headers": {} }
 }
@@ -90,6 +91,7 @@ Emitted once per request where at least one WAF rule matched. The main signal.
 | `blocking` | Whether the configuration is in blocking mode |
 | `block` | Non-null when the ruleset reached a deny decision |
 | `events[]` | Every rule that matched |
+| `client_ip` | The caller, as Otoroshi resolves it: behind a trusted proxy, not the proxy |
 | `truncated` | The body was longer than the inspection limit, so only its beginning was seen |
 | `oversize_rejected` | The request was refused for being past the limit, without being inspected |
 | `rejected_reason` | Why a body was refused before any rule read it: `decompressed_size`, `compression_ratio`, `undecodable_encoding`, `corrupt_body` |

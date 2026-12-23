@@ -97,7 +97,7 @@ CrowdSec has no other way to learn — its own parsers watch logs, not your gate
 With it on, every enforced WAF block is reported as an alert naming the rules that fired:
 
 ```
-otoroshi waf blocked a request (rules 942100, 949110): SQL Injection Attack Detected
+otoroshi waf blocked a request (rules 942100): SQL Injection Attack Detected
 ```
 
 `push_waf_monitored` extends that to matches a WAF in monitoring mode let through. Leave it off
