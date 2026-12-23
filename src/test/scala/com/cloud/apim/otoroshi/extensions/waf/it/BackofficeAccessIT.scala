@@ -16,10 +16,9 @@ import scala.concurrent.duration.*
 /**
  * Who may call the extension's backoffice routes, asked of the gateway over http.
  *
- * Otoroshi hands a backoffice route every request that reaches the backoffice host, with or without a
- * session, so each route of the extension is called the three ways that matter: by nobody, by an
- * admin of one tenant, and by a super admin. The routes are read off the extension rather than
- * listed here, so a route added later is covered without touching this suite.
+ * Each route of the extension is called the three ways that matter: by nobody, by an admin of one
+ * tenant, and by a super admin. The routes are read off the extension rather than listed here, so a
+ * route added later is covered without touching this suite.
  */
 class BackofficeAccessIT extends munit.FunSuite {
 
@@ -99,14 +98,19 @@ class BackofficeAccessIT extends munit.FunSuite {
     assert(routes.size > 40, s"only ${routes.size} routes")
   }
 
-  test("nobody logged in gets 401 on every route, and the pages send them to the login") {
+  test("nobody logged in is sent to the login by every route") {
+    val login = s"http://${Gateway.instance.env.backOfficeHost}/"
     routes.foreach { route =>
       val res = call(route, Seq.empty)
-      if (BackofficeAccess.pages.contains(route.path)) {
-        assert(res.status == 303 || res.status == 302, s"${route.method} ${route.path}: ${res.status}")
-      } else {
-        assertEquals(res.status, 401, s"${route.method} ${route.path}: ${res.body}")
-      }
+      // Threat Studio tells an ended session by this redirect, see `sessionEnded` in its sources
+      assertEquals((res.status, res.header("Location")), (303, Some(login)), s"${route.method} ${route.path}: ${res.body}")
+      assertEquals(res.body, "", s"${route.method} ${route.path}")
+    }
+  }
+
+  test("a route handed a caller with no session answers 401 by itself") {
+    routes.filterNot(r => BackofficeAccess.pages.contains(r.path)).foreach { route =>
+      assertEquals(Gateway.await(route.handle(null, null, None, None)).header.status, 401, s"${route.method} ${route.path}")
     }
   }
 
