@@ -95,6 +95,21 @@ final case class CloudApimSecurityEvent(
 
   private val timestamp = DateTime.now()
 
+  // the shape of `identity.apiRef` in the events of the gateway. the plan comes with the consumer: a
+  // call refused before any plan identified it only has its api
+  private def apiRefJson(routeApi: Option[String]): JsValue = {
+    val ref = identity.apiRef
+    ref.map(_.api).orElse(routeApi) match {
+      case None      => JsNull
+      case Some(api) =>
+        Json.obj(
+          "api"  -> api,
+          "plan" -> ref.map(_.plan).filter(_.nonEmpty),
+          "sub"  -> ref.map(_.subscription).filter(_.nonEmpty)
+        )
+    }
+  }
+
   override def toJson(using _env: Env): JsValue = {
     // resolved once here rather than threaded through every call site. without these the analytics
     // row has no tenant, api or group, and the console's own filters return nothing on this table
@@ -135,6 +150,7 @@ final case class CloudApimSecurityEvent(
       "tenant"     -> route.map(_.location.tenant.value).getOrElse("default"),
       "teams"      -> JsArray(route.map(_.location.teams.map(t => JsString(t.value))).getOrElse(Seq.empty)),
       "api_id"     -> route.flatMap(_.apiRef).map(_.id),
+      "api_ref"    -> apiRefJson(route.flatMap(_.apiRef).map(_.id)),
       "groups"     -> JsArray(route.map(_.groups.map(JsString.apply)).getOrElse(Seq.empty))
     ),
     "incident"   -> Json.obj(
