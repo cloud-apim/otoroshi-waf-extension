@@ -82,18 +82,17 @@ class CloudApimBotGuard extends NgAccessValidator {
 
                 if (verdict == BotVerdict.Impersonator) {
                   // a demonstrated lie, not a heuristic
-                  ThreatBus.contribute(
-                    ctx.attrs,
-                    identity,
-                    ThreatSignal(
-                      source = "bots.identity",
-                      kind = "bot",
-                      weight = policy.impersonatorWeight,
-                      tag = s"bot:impersonator:${sig.name}",
-                      detail = Some(s"claims to be ${sig.name}, reverse dns does not confirm it")
-                    )
+                  val detail = s"claims to be ${sig.name}, reverse dns does not confirm it"
+                  val signal = ThreatSignal(
+                    source = "bots.identity",
+                    kind = "bot",
+                    weight = policy.impersonatorWeight,
+                    tag = s"bot:impersonator:${sig.name}",
+                    detail = Some(detail)
                   )
+                  ThreatBus.contribute(ctx.attrs, identity, signal)
                   if (policy.impersonatorAction.equalsIgnoreCase("deny")) {
+                    recordDenial(mod, ctx, identity, signal, detail)
                     ThreatSupport.deny(policy.denyStatus, ctx).map(NgAccess.NgDenied.apply)
                   } else NgAccess.NgAllowed.vfuture
                 } else if (verdict == BotVerdict.Verified && policy.verifiedBypass) {
@@ -114,7 +113,8 @@ class CloudApimBotGuard extends NgAccessValidator {
                   rule.action.toLowerCase match {
                     case "allow" => NgAccess.NgAllowed.vfuture
                     case "deny"  =>
-                      contributeRule(ctx, identity, sig.name, sig.category, rule.weight.max(50), "denied by policy")
+                      val signal = contributeRule(ctx, identity, sig.name, sig.category, rule.weight.max(50), "denied by policy")
+                      recordDenial(mod, ctx, identity, signal, s"${sig.name} (${sig.category}) is denied by the bot policy '${policy.name}'")
                       ThreatSupport.deny(policy.denyStatus, ctx).map(NgAccess.NgDenied.apply)
                     case _       =>
                       contributeRule(ctx, identity, sig.name, sig.category, rule.weight, verdict.name)
@@ -133,18 +133,39 @@ class CloudApimBotGuard extends NgAccessValidator {
       category: String,
       weight: Int,
       detail: String
-  ): Unit = {
-    ThreatBus.contribute(
-      ctx.attrs,
-      identity,
-      ThreatSignal(
-        source = "bots.policy",
-        kind = "bot",
-        weight = weight,
-        tag = s"bot:$category:$botName",
-        detail = Some(detail)
-      )
+  ): ThreatSignal = {
+    val signal = ThreatSignal(
+      source = "bots.policy",
+      kind = "bot",
+      weight = weight,
+      tag = s"bot:$category:$botName",
+      detail = Some(detail)
     )
+    ThreatBus.contribute(ctx.attrs, identity, signal)
+    signal
+  }
+
+  // the request ends here, so the threat response never reads the signal: the refusal is recorded by
+  // itself. it is not charged to the ledger: a crawler that keeps coming would end up banned, which
+  // the bot policy does not ask for
+  private def recordDenial(
+      mod: SecurityModule,
+      ctx: NgAccessContext,
+      identity: ClientIdentity,
+      signal: ThreatSignal,
+      reason: String
+  ): Unit = {
+    mod.record(
+      category = "bot",
+      identity = identity,
+      decision = ThreatDecision(action = ThreatAction.Deny, score = signal.effectiveWeight, tier = None, dryRun = false, reason = reason),
+      tags = Seq(signal.tag),
+      signals = Json.arr(signal.json),
+      routeId = ctx.route.id.some,
+      routeName = ctx.route.name.some,
+      message = reason
+    )
+    ()
   }
 }
 
