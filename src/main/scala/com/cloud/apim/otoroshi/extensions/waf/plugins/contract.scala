@@ -243,7 +243,7 @@ class CloudApimApiContract extends NgRequestTransformer {
             val touch   = ContractTouch(contract.id, compiled, m, counted)
             ctx.attrs.put(CloudApimApiContract.TouchKey -> touch)
             val headers    = ctx.request.headers.toSimpleMap.map { case (k, v) => k.toLowerCase -> v }
-            val parameters = compiled.checkParameters(m, ctx.request.queryString, headers, cfg.rejectUnknownQueryParams)
+            val parameters = compiled.checkParameters(m, ctx.request.queryString, headers, cfg.rejectUnknownQueryParams, ctx.request.cookies.map(c => c.name -> c.value).toMap)
             compiled.bodyMedia(m, request.contentType, CloudApimApiContract.hasBody(ctx.request.headers.get("Content-Length"), ctx.request.headers.get("Transfer-Encoding"), request.contentType)) match {
               case Left(violation)   => mismatch(mod, ctx, cfg, compiled, Some(m), parameters :+ violation, None)
               case Right(None)       => if (parameters.isEmpty) request.rightf else mismatch(mod, ctx, cfg, compiled, Some(m), parameters, None)

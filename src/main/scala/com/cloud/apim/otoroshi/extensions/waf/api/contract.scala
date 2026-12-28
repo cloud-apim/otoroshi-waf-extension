@@ -71,19 +71,98 @@ object ContractMedia {
   }
 }
 
-final case class ContractParam(name: String, in: String, required: Boolean, schema: Option[ContractSchema], explode: Boolean) {
+/** What the text of a value is read as: its types, and those of its items when it is a list. */
+final case class ValueTypes(types: Seq[String], items: Seq[String] = Seq.empty)
 
-  /** A parameter arrives as text: read it as what its schema says it is, so the schema can judge it. */
-  def coerce(values: Seq[String]): JsValue = schema match {
-    case Some(s) if s.types.contains("array") =>
-      val items = if (explode) values else values.headOption.toSeq.flatMap(_.split(',').toSeq)
-      JsArray(items.map(ContractParam.scalar(_, s.itemTypes)))
-    case Some(s)                              => ContractParam.scalar(values.headOption.getOrElse(""), s.types)
-    case None                                 => JsString(values.headOption.getOrElse(""))
+/**
+ * One parameter of an operation, and how its value is written: `style` and `explode`, as the
+ * specification defines them. `properties` are those of an object, `others` what it says of the
+ * properties it does not name.
+ */
+final case class ContractParam(
+    name: String,
+    in: String,
+    required: Boolean,
+    schema: Option[ContractSchema],
+    explode: Boolean,
+    style: String = "form",
+    properties: Map[String, ValueTypes] = Map.empty,
+    others: Option[ValueTypes] = None
+) {
+
+  import ContractParam.*
+
+  private val types: Seq[String]  = schema.map(_.types).getOrElse(Seq.empty)
+  private val isArray: Boolean    = types.contains("array")
+  private val isObject: Boolean   = types.contains("object") && types.forall(t => t == "object" || t == "null")
+  private val separator: Char     = style match {
+    case "pipeDelimited"  => '|'
+    case "spaceDelimited" => ' '
+    case _                => ','
   }
+
+  /** An object of the query written as its properties, each a query parameter: the default of an object. */
+  val spread: Boolean = in == "query" && isObject && explode && style != "deepObject"
+
+  /** Whether a query parameter of the request is this one, or a part of it. */
+  def owns(queryName: String): Boolean =
+    if (style == "deepObject") queryName.startsWith(s"$name[") && queryName.endsWith("]")
+    else if (spread) properties.contains(queryName) || others.isDefined
+    else queryName == name
+
+  /** What the query gives for it. `taken` are the names that other parameters have for themselves. */
+  def ofQuery(query: Map[String, Seq[String]], taken: String => Boolean): ParamValue = {
+    // an object with nothing in it is not written at all: its schema says whether it can be empty
+    def nothing = if (required) ParamValue.Given(JsObject.empty) else ParamValue.Absent
+    if (style == "deepObject") {
+      val pairs = query.collect { case (n, values) if owns(n) => n.substring(name.length + 1, n.length - 1) -> values }
+      if (pairs.isEmpty) nothing
+      // `filter[a][b]`: the specification does not say what it means
+      else if (pairs.keys.exists(_.contains('['))) ParamValue.Unread
+      else ParamValue.Given(obj(pairs.toSeq))
+    } else if (spread) {
+      val own = query.filter { case (n, _) => owns(n) && !taken(n) }
+      if (own.isEmpty) nothing else ParamValue.Given(obj(own.toSeq))
+    } else ofText(query.getOrElse(name, Seq.empty))
+  }
+
+  /** What a path, a header, a cookie, or a query parameter of this name gives for it. */
+  def ofText(values: Seq[String]): ParamValue = {
+    // only the query repeats a name: elsewhere a list is in one text, whatever `explode` says
+    def list: Seq[String] =
+      if (in == "query" && explode) values else values.headOption.toSeq.flatMap(_.split(separator).toSeq).map(v => if (in == "header") v.trim else v)
+    if (values.isEmpty) ParamValue.Absent
+    // a cookie cannot repeat its name either, and the specification leaves it there
+    else if (in == "cookie" && explode && (isArray || isObject)) ParamValue.Unread
+    else if (isArray) ParamValue.Given(JsArray(list.map(scalar(_, schema.map(_.itemTypes).getOrElse(Seq.empty)))))
+    else if (isObject) {
+      val pairs = if (explode) list.map(_.split("=", 2).toSeq) else list.grouped(2).toSeq
+      ParamValue.Given(if (pairs.forall(_.size == 2)) obj(pairs.map(p => p.head -> p.tail)) else JsString(values.head))
+    } else ParamValue.Given(scalar(values.head, types))
+  }
+
+  private def obj(pairs: Seq[(String, Seq[String])]): JsValue = JsObject(pairs.map { case (property, values) =>
+    val read = properties.get(property).orElse(others).getOrElse(ValueTypes(Seq.empty))
+    property -> (if (read.types.contains("array")) JsArray(values.map(scalar(_, read.items))) else scalar(values.headOption.getOrElse(""), read.types))
+  })
+}
+
+/** What a request gives for a parameter. */
+sealed trait ParamValue
+
+object ParamValue {
+  case object Absent                       extends ParamValue
+  /** There is something, in a form the specification does not define: nobody can say it is wrong. */
+  case object Unread                       extends ParamValue
+  final case class Given(value: JsValue)   extends ParamValue
 }
 
 object ContractParam {
+
+  // the ones of a path parameter, `.a.b` and `;name=a`, are not
+  val readStyles: Set[String] = Set("form", "simple", "deepObject", "pipeDelimited", "spaceDelimited")
+
+  /** A parameter arrives as text: read it as what its schema says it is, so the schema can judge it. */
   def scalar(value: String, types: Seq[String]): JsValue = {
     def number: Option[JsValue] = Try(BigDecimal(value.trim)).toOption.filter(_ => value.trim.nonEmpty).map(JsNumber(_))
     def bool: Option[JsValue]   = value.trim.toLowerCase match {
@@ -116,21 +195,30 @@ final case class ContractOperation(
     responses: Seq[ContractResponse],
     // API-4: the credentials the contract asks for, as alternatives of scheme families (`apiKey`,
     // `http:bearer`, `oauth2`…). None: it says nothing; an empty list: public on purpose
-    security: Option[Seq[Set[String]]] = None
+    security: Option[Seq[Set[String]]] = None,
+    // the names an apikey can have in the query
+    apikeyNames: Set[String] = Set.empty
 ) {
 
-  val segments: Seq[String] = ContractPaths.split(path)
-  val literals: Int         = segments.count(s => !ContractPaths.isParam(s))
-  val queryNames: Set[String] = params.filter(_.in == "query").map(_.name).toSet
+  val segments: Seq[PathSegment] = ContractPaths.split(path).map(PathSegment(_))
+  /** How literal the path is, to try `/pets/mine` first, then `/pets/{name}.json`, then `/pets/{id}`. */
+  val literals: Int              = segments.map(_.literal).sum
+
+  private val queryParams: Seq[ContractParam] = params.filter(_.in == "query")
+
+  /** Whether the contract declares a query parameter by this name. */
+  def declares(queryName: String): Boolean = apikeyNames.contains(queryName) || queryParams.exists(_.owns(queryName))
+
+  /** Whether a parameter, or an apikey, has this very name, rather than an object one of its properties. */
+  def names(queryName: String): Boolean = apikeyNames.contains(queryName) || queryParams.exists(p => !p.spread && p.owns(queryName))
 
   /** The path parameters, decoded, when `parts` is this operation's path. */
   def matchPath(parts: Seq[String]): Option[Map[String, String]] =
     if (parts.size != segments.size) None
     else
       segments.zip(parts).foldLeft(Option(Map.empty[String, String])) {
-        case (None, _)                                              => None
-        case (Some(acc), (seg, part)) if ContractPaths.isParam(seg) => Some(acc + (seg.drop(1).dropRight(1) -> ContractPaths.decode(part)))
-        case (Some(acc), (seg, part))                               => Option.when(seg == part || seg == ContractPaths.decode(part))(acc)
+        case (None, _)                => None
+        case (Some(acc), (seg, part)) => seg.read(part).map(acc ++ _)
       }
 
   /** The exact status first, then its class (`2XX`), then `default`. */
@@ -156,16 +244,57 @@ final case class ContractMatch(operation: ContractOperation, params: Map[String,
 
   /** The object the request is about, for the object guard: its path parameters, in order. */
   def objectId: Option[String] = {
-    val ids = operation.segments.filter(ContractPaths.isParam).flatMap(s => params.get(s.drop(1).dropRight(1)))
+    val ids = operation.segments.flatMap(_.params).flatMap(params.get)
     Option.when(ids.nonEmpty)(ids.mkString("/"))
   }
+}
+
+/**
+ * One segment of a path of the contract: a text, a parameter, or both, as in `{name}.json`.
+ *
+ * `texts` is what is written around the parameters, so there is one more of them.
+ */
+final case class PathSegment(texts: Seq[String], params: Seq[String]) {
+
+  val literal: Int = if (params.isEmpty) 2 else if (texts.exists(_.nonEmpty)) 1 else 0
+
+  /** The parameters of a segment of the request, decoded, when it has the texts of this one. */
+  def read(part: String): Option[Map[String, String]] = {
+    val decoded = ContractPaths.decode(part)
+    if (params.isEmpty) Option.when(texts.head == part || texts.head == decoded)(Map.empty)
+    // as it was sent first: an encoded character is a part of a value, never of what separates two of them
+    else values(part).map(_.map(ContractPaths.decode)).orElse(values(decoded)).map(params.zip(_).toMap)
+  }
+
+  // each value goes up to the first place where what follows it is found, and is never empty: one pass over the segment
+  private def values(part: String): Option[Seq[String]] =
+    if (!part.startsWith(texts.head)) None
+    else {
+      val last = params.size
+      (1 to last).foldLeft(Option((Vector.empty[String], texts.head.length))) {
+        case (None, _)                => None
+        case (Some((found, from)), i) =>
+          val end = if (i == last) Option.when(part.endsWith(texts(i)))(part.length - texts(i).length) else Some(part.indexOf(texts(i), from + 1))
+          end.filter(_ > from).map(e => (found :+ part.substring(from, e), e + texts(i).length))
+      }.map(_._1)
+    }
+}
+
+object PathSegment {
+
+  private val Param = "\\{([^{}]+)\\}".r
+
+  def apply(template: String): PathSegment =
+    PathSegment(Param.split(template + "\u0000").toSeq.map(_.stripSuffix("\u0000")), Param.findAllMatchIn(template).map(_.group(1)).toSeq)
 }
 
 object ContractPaths {
 
   def split(path: String): Seq[String] = path.takeWhile(_ != '?').split('/').toSeq.filter(_.nonEmpty)
 
-  def isParam(seg: String): Boolean = seg.length > 2 && seg.startsWith("{") && seg.endsWith("}")
+  /** The path of a template with something in place of its parameters. */
+  def sample(template: String): String =
+    split(template).map(PathSegment(_)).map(s => s.texts.mkString("1")).mkString("/", "/", "")
 
   /** A path segment's percent-encoding undone, a `+` kept as itself. */
   def decode(segment: String): String =
@@ -231,23 +360,26 @@ final class CompiledContract(
       m: ContractMatch,
       query: Map[String, Seq[String]],
       headers: Map[String, String],
-      rejectUnknownQuery: Boolean
+      rejectUnknownQuery: Boolean,
+      cookies: Map[String, String] = Map.empty
   ): Seq[Violation] = {
     val declared = m.operation.params.flatMap { p =>
-      val values: Seq[String] = p.in match {
-        case "path"   => m.params.get(p.name).toSeq
-        case "query"  => query.getOrElse(p.name, Seq.empty)
-        case "header" => headers.get(p.name.toLowerCase).toSeq
-        case _        => Seq.empty
+      val value = p.in match {
+        case "path"   => p.ofText(m.params.get(p.name).toSeq)
+        case "query"  => p.ofQuery(query, m.operation.names)
+        case "header" => p.ofText(headers.get(p.name.toLowerCase).toSeq)
+        case "cookie" => p.ofText(cookies.get(p.name).map(ContractPaths.decode).toSeq)
+        case _        => ParamValue.Unread
       }
-      if (p.in == "cookie") Seq.empty
-      else if (values.isEmpty) {
-        if (p.required) Seq(Violation("missing_parameter", s"${p.in} ${p.name}", "required")) else Seq.empty
-      } else p.schema.toSeq.flatMap(_.check(p.coerce(values))).map(msg => Violation("invalid_parameter", s"${p.in} ${p.name}", msg))
+      value match {
+        case ParamValue.Absent if p.required => Seq(Violation("missing_parameter", s"${p.in} ${p.name}", "required"))
+        case ParamValue.Given(json)          => p.schema.toSeq.flatMap(_.check(json)).map(msg => Violation("invalid_parameter", s"${p.in} ${p.name}", msg))
+        case _                               => Seq.empty
+      }
     }
     val unknown  =
       if (!rejectUnknownQuery) Seq.empty
-      else query.keys.toSeq.sorted.filterNot(m.operation.queryNames.contains).map(n => Violation("unknown_parameter", s"query $n", "not in the contract"))
+      else query.keys.toSeq.sorted.filterNot(m.operation.declares).map(n => Violation("unknown_parameter", s"query $n", "not in the contract"))
     declared ++ unknown
   }
 
@@ -359,11 +491,28 @@ object ContractCompiler {
     follow(_, 0)
   }
 
-  /** The path of the first server, when it has one: what the contract's paths are relative to. */
-  def serverPath(doc: JsObject): String =
-    (doc \ "servers" \ 0 \ "url").asOpt[String].map(_.trim).filterNot(_.contains("{")).flatMap { url =>
-      if (url.startsWith("/")) Some(url) else Try(Option(new URI(url).getPath)).toOption.flatten
-    }.map(_.stripSuffix("/")).filter(_.nonEmpty).getOrElse("")
+  private val Variable = "\\{([^{}]+)\\}".r
+
+  /**
+   * The path of the first server, when it has one: what the contract's paths are relative to. Its
+   * variables have their default. With it, what is worth saying of them.
+   */
+  private def serverPath(doc: JsObject): (String, Option[String]) = {
+    val server                       = doc \ "servers" \ 0
+    val template                     = (server \ "url").asOpt[String].map(_.trim).getOrElse("")
+    def default(name: String)        = (server \ "variables" \ name \ "default").asOpt[String]
+    def variables(text: String)      = Variable.findAllMatchIn(text).map(_.group(1)).toSeq.distinct
+    def pathOf(url: String)          = (if (url.startsWith("/")) Some(url) else Try(Option(new URI(url).getPath)).toOption.flatten).getOrElse("").stripSuffix("/")
+    def filled(value: String => String) = Variable.replaceAllIn(template, m => java.util.regex.Matcher.quoteReplacement(value(m.group(1))))
+    variables(template).filter(default(_).isEmpty) match {
+      case Seq()   =>
+        // the variables of the path are the ones a request can have another value for
+        val path   = pathOf(filled(name => default(name).getOrElse("")))
+        val inPath = variables(template).filter(name => pathOf(filled(n => if (n == name) "0" else default(n).getOrElse(""))) != path)
+        (path, Option.when(inPath.nonEmpty)(s"the base path is $path, with the default of ${inPath.mkString(", ")}: set base_path for another"))
+      case missing => ("", Some(s"the url of the server is not read, ${missing.mkString(", ")} has no default: set base_path"))
+    }
+  }
 
   private final class Compilation(doc: JsObject, version: String, basePathOverride: String) {
 
@@ -403,6 +552,22 @@ object ContractCompiler {
       pending.size - 1
     }
 
+    private def valueTypes(node: JsValue): ValueTypes =
+      ValueTypes(typesOf(node), (resolve(node) \ "items").toOption.map(typesOf(_)).getOrElse(Seq.empty))
+
+    /** The properties of an object, looking through references and compositions, and what it says of the others. */
+    private def propertiesOf(node: JsValue, depth: Int = 0): (Map[String, ValueTypes], Option[ValueTypes]) = resolve(node) match {
+      case o: JsObject if depth < 8 =>
+        val parts  = Seq("allOf", "oneOf", "anyOf").flatMap(k => (o \ k).asOpt[Seq[JsValue]].getOrElse(Seq.empty)).map(propertiesOf(_, depth + 1))
+        val own    = (o \ "properties").asOpt[JsObject].map(_.value.toMap.view.mapValues(valueTypes).toMap).getOrElse(Map.empty)
+        val others = (o \ "additionalProperties").toOption.collect {
+          case schema: JsObject                  => valueTypes(schema)
+          case b: JsBoolean if b.value           => ValueTypes(Seq.empty)
+        }
+        (parts.map(_._1).foldLeft(Map.empty[String, ValueTypes])(_ ++ _) ++ own, others.orElse(parts.flatMap(_._2).headOption))
+      case _                        => (Map.empty, None)
+    }
+
     // what each security scheme of the contract is, as the family a deployed plugin is compared with
     private lazy val schemes: Map[String, String] =
       (doc \ "components" \ "securitySchemes").asOpt[JsObject].map(_.value.toMap).getOrElse(Map.empty).map { case (name, raw) =>
@@ -411,6 +576,20 @@ object ContractCompiler {
           case "http" => s"http:${(s \ "scheme").asOpt[String].getOrElse("").toLowerCase}"
           case other  => other
         })
+      }
+
+    // the ones that are an apikey of the query, and the name it has there
+    private lazy val queryApikeys: Map[String, String] =
+      (doc \ "components" \ "securitySchemes").asOpt[JsObject].map(_.value.toMap).getOrElse(Map.empty).flatMap { case (name, raw) =>
+        val s = resolve(raw)
+        Option.when((s \ "type").asOpt[String].contains("apiKey") && (s \ "in").asOpt[String].contains("query"))((s \ "name").asOpt[String]).flatten.map(name -> _)
+      }
+
+    /** The names of the query an operation takes an apikey in. All of them when nothing says which it asks for. */
+    private def apikeyNames(op: JsValue): Set[String] =
+      (op \ "security").toOption.orElse((doc \ "security").toOption).flatMap(_.asOpt[Seq[JsObject]]) match {
+        case None               => queryApikeys.values.toSet
+        case Some(requirements) => requirements.flatMap(_.keys).flatMap(queryApikeys.get).toSet
       }
 
     private def security(node: JsValue): Option[Seq[Set[String]]] =
@@ -422,8 +601,8 @@ object ContractCompiler {
       }
 
     def result(): CompiledContract = {
-      val securities = ListBuffer.empty[Option[Seq[Set[String]]]]
-      val draft = ListBuffer.empty[(String, String, Option[String], Seq[(String, String, Boolean, Option[Int], Boolean)], Option[(Boolean, Seq[(String, Option[Int])])], Seq[(String, Seq[(String, Option[Int])])])]
+      val securities = ListBuffer.empty[(Option[Seq[Set[String]]], Set[String])]
+      val draft = ListBuffer.empty[(String, String, Option[String], Seq[(ContractParam, Option[Int])], Option[(Boolean, Seq[(String, Option[Int])])], Seq[(String, Seq[(String, Option[Int])])])]
       (doc \ "paths").asOpt[JsObject].map(_.value.toSeq).getOrElse(Seq.empty).foreach { case (path, rawItem) =>
         val item       = resolve(rawItem)
         val pathParams = (item \ "parameters").asOpt[Seq[JsValue]].getOrElse(Seq.empty).map(resolve(_))
@@ -437,7 +616,21 @@ object ContractCompiler {
               .map { p =>
                 val (name, in) = key(p)
                 val style      = (p \ "style").asOpt[String].getOrElse(if (in == "query" || in == "cookie") "form" else "simple")
-                (name, in, in == "path" || (p \ "required").asOpt[Boolean].getOrElse(false), (p \ "schema").toOption.map(schema), (p \ "explode").asOpt[Boolean].getOrElse(style == "form"))
+                val read       = ContractParam.readStyles.contains(style)
+                if (!read) warnings += s"$in $name is not checked: its style, $style, is not read"
+                if ((p \ "content").isDefined) warnings += s"$in $name is not checked: it is described by a content"
+                val (properties, others) = (p \ "schema").toOption.map(propertiesOf(_)).getOrElse((Map.empty, None))
+                val param      = ContractParam(
+                  name = name,
+                  in = in,
+                  required = in == "path" || (p \ "required").asOpt[Boolean].getOrElse(false),
+                  schema = None,
+                  explode = (p \ "explode").asOpt[Boolean].getOrElse(style == "form"),
+                  style = style,
+                  properties = properties,
+                  others = others
+                )
+                (param, (p \ "schema").toOption.filter(_ => read).map(schema))
               }
             val body = (op \ "requestBody").toOption.map(resolve(_)).map { b =>
               ((b \ "required").asOpt[Boolean].getOrElse(false), media((b \ "content").getOrElse(JsObject.empty)))
@@ -446,25 +639,30 @@ object ContractCompiler {
               (code, media((resolve(r) \ "content").getOrElse(JsObject.empty)))
             }
             draft += ((method.toUpperCase, path, (op \ "operationId").asOpt[String], params, body, responses))
-            securities += ((op \ "security").toOption.flatMap(security).orElse((doc \ "security").toOption.flatMap(security)))
+            securities += (((op \ "security").toOption.flatMap(security).orElse((doc \ "security").toOption.flatMap(security)), apikeyNames(op)))
           }
         }
       }
       val compiled = compileAll()
       def at(i: Option[Int]): Option[ContractSchema] = i.map(n => new ContractSchema(pending(n), types(n)._1, types(n)._2, compiled(n)))
-      val operations = draft.toSeq.zip(securities).map { case ((method, path, operationId, params, body, responses), security) =>
+      val operations = draft.toSeq.zip(securities).map { case ((method, path, operationId, params, body, responses), (security, apikeyNames)) =>
         ContractOperation(
           method = method,
           path = path,
           operationId = operationId,
-          params = params.map { case (name, in, required, s, explode) => ContractParam(name, in, required, at(s), explode) },
+          params = params.map { case (param, s) => param.copy(schema = at(s)) },
           body = body.map { case (required, ms) => ContractBody(required, ms.map { case (range, s) => ContractMedia(range, at(s)) }) },
           responses = responses.map { case (code, ms) => ContractResponse(code, ms.map { case (range, s) => ContractMedia(range, at(s)) }) },
-          security = security
+          security = security,
+          apikeyNames = apikeyNames
         )
       }
       if (operations.isEmpty) warnings += "the contract declares no operation: every request is outside it"
-      val basePath = Option(basePathOverride.trim).filter(_.nonEmpty).map(p => ("/" + p.stripPrefix("/")).stripSuffix("/")).getOrElse(serverPath(doc))
+      val basePath = Option(basePathOverride.trim).filter(_.nonEmpty).map(p => ("/" + p.stripPrefix("/")).stripSuffix("/")).getOrElse {
+        val (path, warning) = serverPath(doc)
+        warnings ++= warning
+        path
+      }
       new CompiledContract(version, basePath, operations, warnings.distinct.toSeq, resolver(doc))
     }
 

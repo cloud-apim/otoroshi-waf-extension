@@ -100,7 +100,7 @@ object AuthPosture {
 
   /** A concrete path for an operation's template, for the scoping patterns to be tried on. */
   def samplePath(basePath: String, template: String): String =
-    basePath + ContractPaths.split(template).map(s => if (ContractPaths.isParam(s)) "1" else s).mkString("/", "/", "")
+    basePath + ContractPaths.sample(template)
 
   def findings(route: NgRoute, contract: Option[CompiledContract]): (Seq[AuthCheck], Seq[AuthFinding]) = {
     val checks = checksOf(route)

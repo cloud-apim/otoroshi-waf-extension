@@ -23,7 +23,9 @@ what is enforced changes when someone changes it here, not when a file elsewhere
 
 `base_path` is what the contract's paths are relative to on the route. Left empty, it is the path of
 the contract's first server: with `servers: [{url: https://api.example.com/v1}]`, `/pets` in the
-contract is `/v1/pets` on the route.
+contract is `/v1/pets` on the route. The variables of that server have their `default`; when one of
+them is in the path, a warning says which value it was given. Set it to `/` when the route has none
+of that path.
 
 Each contract is compiled once per version of it, every schema with the JSON schema dialect of the
 document's version: 3.0 with `nullable`, 3.1 as JSON Schema 2020-12. Formats (`date`, `date-time`,
@@ -37,18 +39,25 @@ schema checks nothing. A Swagger 2 document must be converted first.
 |---|---|---|
 | `unknown_path` | No operation of the contract has this path, or it is outside the base path | `404` |
 | `method_not_allowed` | The path exists, not with this method. A `HEAD` is a `GET`; a preflight `OPTIONS` the contract does not declare goes through | `405`, with `Allow` |
-| `missing_parameter` | A required path, query or header parameter is absent | `400` |
+| `missing_parameter` | A required path, query, header or cookie parameter is absent | `400` |
 | `invalid_parameter` | A parameter does not match its schema, read as the type it declares: `?limit=ten` against an integer, a value outside an enum, a pattern, a format | `400` |
-| `unknown_parameter` | A query parameter the operation does not declare, only with `reject_unknown_query_params` | `400` |
+| `unknown_parameter` | A query parameter the operation does not declare, only with `reject_unknown_query_params`. An apikey that a security scheme puts in the query is declared | `400` |
 | `missing_body` | The request body is required and there is none | `400` |
 | `unsupported_media_type` | The body's media type is not one the operation accepts | `415` |
 | `invalid_body` | A JSON body does not match its schema: types, required properties, `additionalProperties: false`, enums, formats | `400` |
 | `body_too_large` | A JSON body to check is over `max_body_bytes` (1 MiB): it cannot be checked, so it does not match | `413` |
 
-Path parameters are decoded; a literal path (`/pets/mine`) wins over a template (`/pets/{id}`).
-Array query parameters are read as repeated (`?tag=a&tag=b`) or comma-separated, as their `explode`
-says. Cookie parameters, security schemes and non-JSON bodies are not checked beyond their media
-type.
+Path parameters are decoded, and can be a part of a segment (`/files/{name}.json`); the more literal
+path wins, `/pets/mine` over `/pets/{id}`.
+
+Lists and objects are read as their `style` and `explode` say: `form` (`?tag=a&tag=b`, or `?tag=a,b`),
+`spaceDelimited`, `pipeDelimited`, `deepObject` (`?filter[age]=10`), and `simple` in a path or a
+header. The default for an object of the query is `form` exploded: each of its properties is a
+parameter of its own, `?age=10`. What the contract compiler does not read, the `label` and `matrix`
+styles of a path and a parameter described by a `content`, is a warning and accuses nobody. The same
+goes for what the specification leaves undefined: `?filter[a][b]=1`, an exploded list in a cookie.
+
+Credentials and non-JSON bodies are not checked, beyond the media type of the latter.
 
 ## Monitor, then enforce
 
