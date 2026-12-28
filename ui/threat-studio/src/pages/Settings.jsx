@@ -163,7 +163,8 @@ export function SettingsPage() {
             <b>Leave already-protected routes alone</b>
             <div className="muted small">
               Skip any route that already carries the route-level preset or one of the fabric plugins, so a route
-              protected on purpose is never given a second chain.
+              protected on purpose is never given a second chain. A route with only another guard, for its uploads or
+              its logins for instance, keeps that guard as it is and gets the rest of its workspace.
             </div>
           </div>
           <Toggle

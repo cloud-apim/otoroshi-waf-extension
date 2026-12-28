@@ -1,7 +1,11 @@
 package com.cloud.apim.otoroshi.extensions.waf.it
 
-import otoroshi.next.models.{NgPluginInstance, NgPluginInstanceConfig, NgRoute}
-import otoroshi.next.plugins.api.NgPluginHelper
+import com.cloud.apim.otoroshi.extensions.waf.security.{ClientIdentity, ThreatBus, ThreatSignal}
+import org.apache.pekko.util.ByteString
+import otoroshi.models.ApiKey
+import otoroshi.next.models.{NgPluginInstance, NgPluginInstanceConfig, NgPlugins, NgPluginsWithOverride, NgRoute}
+import otoroshi.next.plugins.api.{NgPluginHelper, NgPresetPluginContext}
+import otoroshi.utils.TypedMap
 import otoroshi_plugins.com.cloud.apim.otoroshi.extensions.waf.CloudApimWafExtension
 import otoroshi_plugins.com.cloud.apim.otoroshi.extensions.waf.plugins.*
 import play.api.libs.json.{JsArray, JsObject, JsString, JsValue, Json}
@@ -77,13 +81,15 @@ class GlobalPresetPlanIT extends munit.FunSuite {
   )
 
   // one rule per api, so that the table claims no route of another suite
-  private def table(apis: String*): Unit = writeTable(
+  private def table(apis: String*): Unit = tableOf(protection(None), apis*)
+
+  private def tableOf(protection: CloudApimSecuritySuitePresetConfig, apis: String*): Unit = writeTable(
     apis.map { id =>
       CloudApimSecuritySuiteGlobalRule(
         id = id,
         name = id,
         targets = Seq(CloudApimSecuritySuiteTarget(path = Some("$.groups"), value = JsString(s"Contains(virtual_group_for_$id)"))),
-        preset = protection(None)
+        preset = protection
       )
     }
   )
@@ -139,5 +145,49 @@ class GlobalPresetPlanIT extends munit.FunSuite {
       TestApis.unsubscribe(bare, bk)
       TestApis.undeploy(api)
     }
+  }
+
+  test("a guard of the route or of its plan replaces the one of the table, which still lays down the others") {
+    // the table refuses what these let through
+    val guard             = NgPluginInstance(
+      plugin = NgPluginHelper.pluginId[CloudApimUploadGuard],
+      config = NgPluginInstanceConfig(Json.obj("mode" -> "monitor"))
+    )
+    val (own, ownRoute)   = TestApis.deploy(s"table-guard-own-$suffix", backend.port, Seq(TestApis.plan("open", "keyless")), flow = Seq(guard))
+    val (none, noneRoute) = TestApis.deploy(s"table-guard-none-$suffix", backend.port, Seq(TestApis.plan("open", "keyless")))
+    val (plan, planRoute) = TestApis.deploy(s"table-guard-plan-$suffix", backend.port, Seq(TestApis.plan("open", "keyless", Seq(guard))))
+    def upload(route: NgRoute): Int = {
+      val file = "--it\r\nContent-Disposition: form-data; name=\"file\"; filename=\"shell.php\"\r\n\r\n<?php echo 1;\r\n--it--\r\n"
+      Gateway.call(route, "/", "POST", Some(ByteString(file)), "multipart/form-data; boundary=it").status
+    }
+    try {
+      tableOf(protection(None).copy(uploads = true), own.id, none.id, plan.id)
+      assertEquals(upload(noneRoute), 415)
+      assertEquals(upload(ownRoute), 200)
+      assertEquals(upload(planRoute), 200)
+      Seq(noneRoute, ownRoute, planRoute).foreach(route => assertEquals(reasons(decisions(route)), byTheTable, "the rest of the table runs"))
+    } finally Seq(own, none, plan).foreach(TestApis.undeploy)
+  }
+
+  test("a guard that ran for the table and again for the consumer counts once, and the rest of the table stays") {
+    val traffic = NgPluginInstance(NgPluginHelper.pluginId[CloudApimTrafficGuard])
+    val config  = CloudApimSecuritySuiteGlobalPresetConfig(Seq(CloudApimSecuritySuiteGlobalRule(id = "all", preset = protection(None).copy(traffic = true))))
+    val caller  = ClientIdentity(ip = "203.0.113.7")
+    val attrs   = TypedMap.empty
+    // the table reads the route and the caller, not the request
+    def expand() = new CloudApimSecuritySuiteGlobalPreset()
+      .expand(NgPresetPluginContext(null, config.json, attrs, NgRoute.fake.copy(id = s"route_table-key-$suffix")))
+      .map(_.plugin)
+    def surge() = ThreatBus.contribute(attrs, caller, ThreatSignal(source = "traffic", kind = "source_surge", weight = 40, tag = "traffic:source_surge"))
+
+    assert(expand().contains(traffic.plugin), "the caller is not known yet")
+    surge()
+    surge()
+    val key = ApiKey(clientId = "key", clientSecret = "key", clientName = "key", authorizedEntities = Seq.empty, plugins = Some(NgPluginsWithOverride(NgPlugins(Seq(traffic)), overrides = false)))
+    attrs.put(otoroshi.plugins.Keys.ApiKeyKey -> key)
+    val others = expand()
+    assertEquals(others.contains(traffic.plugin), false)
+    assert(others.contains(NgPluginHelper.pluginId[CloudApimWaf]))
+    assertEquals(ThreatBus.current(attrs).map(_.signals.size), Some(1))
   }
 }
