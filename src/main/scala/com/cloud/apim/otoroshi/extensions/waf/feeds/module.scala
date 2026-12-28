@@ -1,6 +1,7 @@
 package com.cloud.apim.otoroshi.extensions.waf.feeds
 
 import com.cloud.apim.otoroshi.extensions.waf.entities.{RuleFeed, WafRuleset}
+import com.cloud.apim.otoroshi.extensions.waf.reputation.{EnvHttpClient, HttpCall}
 import com.cloud.apim.seclang.impl.engine.SecLangEngine
 import org.apache.pekko.actor.Cancellable
 import org.apache.pekko.stream.scaladsl.Source
@@ -9,11 +10,10 @@ import otoroshi.env.Env
 import otoroshi.next.extensions.AdminExtensionBackofficeAuthRoute
 import otoroshi.utils.syntax.implicits.*
 import otoroshi_plugins.com.cloud.apim.otoroshi.extensions.waf.{WafExtensionDatastores, WafExtensionState}
-import play.api.Logger
+import play.api.{Configuration, Logger}
 import play.api.libs.json.*
 import play.api.mvc.{Result, Results}
 
-import java.nio.file.{Files, Paths}
 import java.util.concurrent.atomic.AtomicReference
 import scala.collection.concurrent.TrieMap
 import scala.concurrent.duration.*
@@ -130,8 +130,8 @@ object FeedState {
 /**
  * Keeps every rule feed's packs installed (WAF-2, WAF-3).
  *
- * A version is installed only once it has been checked here: its signature, every pack compiled by
- * this gateway's engine and run against its own tests, and a version never older than the one in
+ * A version is installed only once it has been checked here: its signature, the feed it is for, every
+ * pack compiled by this gateway's engine and run against its own tests, and a version never older than the one in
  * place, so a replayed old bundle cannot take a patch away. It then waits the feed's promotion
  * delay, and each of its packs becomes a managed WAF ruleset. A rollback reinstalls the previous
  * version and refuses the one rolled back from until a newer one comes.
@@ -147,7 +147,8 @@ final class RuleFeedModule(
     datastores: WafExtensionDatastores,
     states: WafExtensionState,
     engine: Seq[String] => SecLangEngine,
-    statePrefix: String
+    statePrefix: String,
+    configuration: Configuration
 ) {
 
   private given ExecutionContext = env.otoroshiExecutionContext
@@ -159,6 +160,10 @@ final class RuleFeedModule(
   // the change of settings that was refused for an installed version, not to check it again at every tick
   private val refused  = new TrieMap[String, (String, RuleFeed)]()
   private val basePath = "/extensions/cloud-apim/extensions/waf/feeds"
+
+  private val http     = new EnvHttpClient(env)
+  private val files    = BundleFiles.from(configuration, logger)
+  private val maxBytes = BundleFiles.maxBytes(configuration)
 
   def start(): Unit =
     if (!env.clusterConfig.mode.isWorker)
@@ -192,16 +197,26 @@ final class RuleFeedModule(
   }
 
   private def fetch(feed: RuleFeed): Future[Either[String, String]] =
-    if (feed.url.startsWith("file:"))
-      Future(Try(Files.readString(Paths.get(new java.net.URI(feed.url)))).toEither.left.map(e => s"could not read ${feed.url}: ${e.getMessage}"))
+    if (feed.url.startsWith("file:")) Future(files.read(feed.url))
     else
-      env.Ws
-        .url(feed.url)
-        .withHttpHeaders(feed.headers.toSeq*)
-        .withRequestTimeout(feed.timeoutMillis.millis)
-        .get()
+      http
+        .call(HttpCall("GET", feed.url, feed.headers.toSeq, None, feed.timeoutMillis.millis, maxBytes = Some(maxBytes)))
         .map(res => if (res.status == 200) Right(res.body) else Left(s"the feed answered ${res.status}"))
         .recover { case e => Left(s"could not reach the feed: ${e.getMessage}") }
+
+  /**
+   * Why a bundle is not for this feed, if it is not.
+   *
+   * A signature says who made a bundle, not which feed it is for, and one key can sign those of several.
+   * The bundle says it: it must name what the feed expects, or else what the signed version in place named.
+   */
+  private def foreign(feed: RuleFeed, state: FeedState, bundle: RuleBundle): Option[String] = {
+    val inPlace  = state.active.orElse(state.pending).filter(_.signedBy.isDefined).flatMap(_.bundle).map(_.feed)
+    val expected = Some(feed.bundleFeed).filter(_.nonEmpty).orElse(inPlace.filter(_.nonEmpty))
+    expected.filter(_ != bundle.feed).map { name =>
+      s"version ${bundle.version} is a bundle of ${if (bundle.feed.isEmpty) "no named feed" else s"the feed '${bundle.feed}'"}, this one takes those of '$name' (bundle_feed)"
+    }
+  }
 
   /** The packs of a version this feed installs, checked by the local engine. */
   def check(feed: RuleFeed, bundle: RuleBundle): Seq[PackCheck] =
@@ -214,7 +229,7 @@ final class RuleFeedModule(
     fetch(feed).flatMap {
       case Left(error)   => failed(error)
       case Right(served) =>
-        RuleBundles.open(served, feed.trustedKeys, feed.allowUnsigned) match {
+        RuleBundles.open(served, feed.trustedKeys, feed.allowUnsigned).flatMap(v => foreign(feed, current, v.bundle).toLeft(v)) match {
           case Left(error)     => failed(error)
           case Right(verified) =>
             val bundle  = verified.bundle
@@ -301,8 +316,11 @@ final class RuleFeedModule(
 
   /** Installs a version that is not the installed one: by now its key may not be trusted any more. */
   private def installTrusted(feed: RuleFeed, version: FeedVersion): Future[Either[(String, Seq[PackCheck]), FeedVersion]] =
-    if (trusted(feed, version)) install(feed, version)
-    else Left((s"version ${version.version} is not signed by a key that is still trusted, it is not installed", Seq.empty)).vfuture
+    if (!trusted(feed, version)) Left((s"version ${version.version} is not signed by a key that is still trusted, it is not installed", Seq.empty)).vfuture
+    else version.bundle.flatMap(foreign(feed, FeedState(), _)) match {
+      case Some(error) => Left((error, Seq.empty)).vfuture
+      case None        => install(feed, version)
+    }
 
   /** Puts the previous version back, and refuses the one rolled back from until a newer one comes. */
   def rollback(feed: RuleFeed): Future[Either[String, FeedState]] = state(feed.id).flatMap { current =>
@@ -488,6 +506,7 @@ final class RuleFeedModule(
                 .Ok(
                   Json.obj(
                     "done"      -> checks.forall(_.ok),
+                    "feed"      -> verified.bundle.feed,
                     "version"   -> verified.bundle.version,
                     "signed_by" -> verified.signedBy,
                     "packs"     -> JsArray(checks.map(_.json))

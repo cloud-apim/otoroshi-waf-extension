@@ -107,6 +107,80 @@ class RuleFeedIT extends munit.FunSuite {
     }
   }
 
+  test("a bundle signed for another feed is not installed, unless the feed asks for it") {
+    val id    = s"rule-feed_it_${System.nanoTime()}"
+    def of(name: String, version: String, at: Long) = serve(envelope(bundle(version, at, lfiPack()) ++ Json.obj("feed" -> name), signer))
+    val ours  = of("patches", "v1", 1000L)
+    val other = of("packs", "v2", 2000L)
+    val bare  = of("", "v3", 3000L)
+    def refresh(server: TestBackend, name: String = "") = await(ext.feeds.refresh(feed(id, s"http://127.0.0.1:${server.port}/b", Json.obj("bundle_feed" -> name))))
+    try {
+      val first = refresh(other, "patches")
+      assertEquals(first.active, None)
+      assert(first.lastError.exists(_.contains("a bundle of the feed 'packs'")), s"${first.lastError}")
+
+      assertEquals(refresh(ours, "patches").active.map(_.version), Some("v1"))
+      // nothing is asked for: what is in place says which feed it is
+      Seq(other, bare).foreach { server =>
+        val swapped = refresh(server)
+        assertEquals(swapped.active.map(_.version), Some("v1"))
+        assert(swapped.lastError.exists(_.contains("takes those of 'patches'")), s"${swapped.lastError}")
+      }
+
+      assertEquals(refresh(other, "packs").active.map(_.version), Some("v2"), "the feed was changed on purpose")
+      val back = await(ext.feeds.rollback(ext.states.ruleFeed(id).get))
+      assert(back.left.exists(_.contains("a bundle of the feed 'patches'")), s"$back")
+    } finally {
+      Gateway.delete(s"/apis/waf.extensions.cloud-apim.com/v1/rule-feeds/$id")
+      Seq(ours, other, bare).foreach(_.stop())
+    }
+  }
+
+  test("a feed that redirects takes its headers along on its own server only, and an endless one is given up") {
+    val id     = s"rule-feed_it_${System.nanoTime()}"
+    val signed = envelope(bundle("v1", 1000L, lfiPack()), signer).getBytes("UTF-8")
+    val keys   = new java.util.concurrent.ConcurrentHashMap[String, String]()
+    def server(answer: com.sun.net.httpserver.HttpExchange => Unit) = {
+      val s = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", 0), 0)
+      s.createContext("/", { exchange =>
+        keys.put(s"${exchange.getLocalAddress.getPort}${exchange.getRequestURI}", Option(exchange.getRequestHeaders.getFirst("X-License-Key")).getOrElse("none"))
+        try answer(exchange)
+        catch { case _: java.io.IOException => () }
+        finally exchange.close()
+      })
+      s.start()
+      s
+    }
+    val cdn    = server { exchange =>
+      exchange.sendResponseHeaders(200, 0L)
+      if (exchange.getRequestURI.getPath == "/endless") (1 to 40).foreach(_ => exchange.getResponseBody.write(new Array[Byte](1024 * 1024)))
+      else exchange.getResponseBody.write(signed)
+    }
+    val origin = server { exchange =>
+      val to = exchange.getRequestURI.getPath match {
+        case "/feed" => "/feed/latest"
+        case "/big"  => s"http://127.0.0.1:${cdn.getAddress.getPort}/endless"
+        case _       => s"http://127.0.0.1:${cdn.getAddress.getPort}/bundle"
+      }
+      exchange.getResponseHeaders.add("Location", to)
+      exchange.sendResponseHeaders(302, -1L)
+    }
+    val (from, to) = (origin.getAddress.getPort, cdn.getAddress.getPort)
+    val licence    = Json.obj("headers" -> Json.obj("X-License-Key" -> "s3cret"))
+    try {
+      val state = await(ext.feeds.refresh(feed(id, s"http://127.0.0.1:$from/feed", licence)))
+      assertEquals(state.active.map(_.version), Some("v1"), s"${state.lastError}")
+      assertEquals((keys.get(s"$from/feed"), keys.get(s"$from/feed/latest"), keys.get(s"$to/bundle")), ("s3cret", "s3cret", "none"))
+
+      val big = await(ext.feeds.refresh(feed(id, s"http://127.0.0.1:$from/big", licence)))
+      assert(big.lastError.exists(_.contains("more than")), s"${big.lastError}")
+      assertEquals(big.active.map(_.version), Some("v1"))
+    } finally {
+      Gateway.delete(s"/apis/waf.extensions.cloud-apim.com/v1/rule-feeds/$id")
+      origin.stop(0); cdn.stop(0)
+    }
+  }
+
   test("a promotion delay stages a version until it is promoted") {
     val id     = s"rule-feed_it_${System.nanoTime()}"
     val server = serve(envelope(bundle("v1", 1000L, lfiPack()), signer))

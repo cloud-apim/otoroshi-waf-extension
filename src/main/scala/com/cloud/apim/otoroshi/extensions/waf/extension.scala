@@ -221,7 +221,8 @@ class CloudApimWafExtension(val env: Env) extends AdminExtension {
         .foreach(problem => throw new IllegalArgumentException(problem.message))
       factory.engine(rules.toList)
     },
-    s"${env.storageRoot}:extensions:${id.cleanup}"
+    s"${env.storageRoot}:extensions:${id.cleanup}",
+    configuration
   )
   private val logger = Logger("cloud-apim-waf-extension")
   private val presets: Map[String, SecLangPreset] = Map("crs" -> EmbeddedCRSPreset.embedded)
@@ -392,6 +393,7 @@ class CloudApimWafExtension(val env: Env) extends AdminExtension {
              |    const Component = React.Component;
              |    const uuid      = dependencies.uuid;
              |    const Table     = dependencies.Components.Inputs.Table;
+             |    const TextInput = dependencies.Components.Inputs.TextInput;
              |    const SelectInput = dependencies.Components.Inputs.SelectInput;
              |    const MonacoInput = dependencies.Components.Inputs.MonacoInput;
              |    const BackOfficeServices = dependencies.BackOfficeServices;

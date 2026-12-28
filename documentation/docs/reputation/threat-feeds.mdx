@@ -19,7 +19,7 @@ entity actually does.
 | `url` | — | Where to fetch the list |
 | `method` | `GET` | HTTP method |
 | `headers` | `{}` | Sent with the request. Goes through Otoroshi's secret filling — see below |
-| `follow_redirects` | `true` | |
+| `follow_redirects` | `true` | Up to five. `headers` are not sent to another server than the one of `url` |
 | `format` | `cidr_lines` | How to parse the payload. See [formats](#formats) |
 | `options` | `{}` | Per-format settings |
 | `refresh_interval_seconds` | `3600` | How often to refetch |

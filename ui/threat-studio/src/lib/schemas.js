@@ -637,9 +637,10 @@ export const SCHEMAS = {
         title: 'Source',
         description: 'Each version is checked before anything is installed: its signature, then every pack compiled by this gateway and run against its own tests.',
         fields: [
-          { key: 'url', label: 'Url', type: 'text', help: 'https://, or file: for a feed copied onto the machine' },
+          { key: 'url', label: 'Url', type: 'text', help: 'https://, or file: for a feed copied into the directory rule-feeds.file-dir names in the configuration' },
           { key: 'headers', label: 'Headers', type: 'json', rows: 3, help: 'What a private feed asks for, a licence key for instance' },
           { key: 'trusted_keys', label: 'Trusted keys', type: 'lines', rows: 3, help: 'Ed25519 public keys, base64 or PEM, one per line. A bundle must be signed by one of them' },
+          { key: 'bundle_feed', label: 'Bundles of', type: 'text', help: 'The feed its bundles must name, when a key signs those of several. Empty: the one the installed version names' },
           { key: 'allow_unsigned', label: 'Allow unsigned bundles', type: 'bool', help: 'Only for a feed you host yourself, on a network you trust' },
           { key: 'packs', label: 'Packs', type: 'lines', rows: 3, help: 'The pack ids to install, one per line. Empty means every pack of the feed. A change applies to the installed version, without waiting for the next one' },
         ],
@@ -864,8 +865,8 @@ export const SCHEMAS = {
         description: 'Any MaxMind DB file: DB-IP lite (free, no key), MaxMind GeoLite2 or GeoIP2, IPinfo lite, IP66. {yyyy} and {MM} stand for the current month, then the previous one while the new file is not out.',
         fields: [
           { key: 'url', label: 'Url', type: 'text' },
-          { key: 'username', label: 'Username', type: 'text', help: 'Sent as basic auth: your account id, for MaxMind' },
-          { key: 'password', label: 'Password', type: 'secret', help: 'Your license key, for MaxMind' },
+          { key: 'username', label: 'Account id', type: 'text', help: 'Sent as the user of a basic auth, with the license key' },
+          { key: 'password', label: 'License key', type: 'secret' },
           { key: 'headers', label: 'Headers', type: 'json', help: 'Extra request headers, as a JSON object' },
           { key: 'refresh_interval_seconds', label: 'Check every (s)', type: 'number', help: 'An unchanged file is not downloaded again' },
           { key: 'timeout_millis', label: 'Timeout (ms)', type: 'number' },

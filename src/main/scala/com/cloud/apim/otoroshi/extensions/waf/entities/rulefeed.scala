@@ -22,7 +22,8 @@ import scala.util.{Failure, Success, Try}
  * WAF ruleset, which a WAF config references like any other.
  *
  * `url` is `https://`, or `file:` for a feed copied onto the machine. `headers` carry what a private
- * feed asks for, a licence key for instance. `packs` names the packs to install, empty meaning all.
+ * feed asks for, a licence key for instance. `bundle_feed` is the name its bundles must carry, empty
+ * meaning the one of the version in place. `packs` names the packs to install, empty meaning all.
  */
 final case class RuleFeed(
     location: EntityLocation = EntityLocation.default,
@@ -35,6 +36,7 @@ final case class RuleFeed(
     url: String = "",
     headers: Map[String, String] = Map.empty,
     trustedKeys: Seq[String] = Seq.empty,
+    bundleFeed: String = "",
     allowUnsigned: Boolean = false,
     packs: Seq[String] = Seq.empty,
     refreshIntervalSeconds: Long = 3600L,
@@ -67,6 +69,7 @@ object RuleFeed {
       "url"                      -> o.url,
       "headers"                  -> o.headers,
       "trusted_keys"             -> o.trustedKeys,
+      "bundle_feed"              -> o.bundleFeed,
       "allow_unsigned"           -> o.allowUnsigned,
       "packs"                    -> o.packs,
       "refresh_interval_seconds" -> o.refreshIntervalSeconds,
@@ -86,6 +89,7 @@ object RuleFeed {
         url = json.select("url").asOpt[String].map(_.trim).getOrElse(""),
         headers = json.select("headers").asOpt[Map[String, String]].getOrElse(Map.empty),
         trustedKeys = json.select("trusted_keys").asOpt[Seq[String]].getOrElse(Seq.empty).map(_.trim).filter(_.nonEmpty),
+        bundleFeed = json.select("bundle_feed").asOpt[String].map(_.trim).getOrElse(""),
         allowUnsigned = json.select("allow_unsigned").asOpt[Boolean].getOrElse(false),
         packs = json.select("packs").asOpt[Seq[String]].getOrElse(Seq.empty).map(_.trim).filter(_.nonEmpty),
         refreshIntervalSeconds = json.select("refresh_interval_seconds").asOpt[Long].filter(_ >= 60L).getOrElse(3600L),

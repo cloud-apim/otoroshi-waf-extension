@@ -24,11 +24,13 @@ A version of a feed is installed only once this gateway has checked it:
 
 1. **Its signature.** The bundle must be signed, in Ed25519, by one of the feed's `trusted_keys`,
    over its exact bytes. A bundle changed after it was signed, or signed by anyone else, is refused.
-2. **Every pack compiles** with this gateway's engine, the one that will run it.
-3. **Every pack passes its own tests**: each pack carries requests it must block and requests it
+2. **It is for this feed.** One key can sign the bundles of several feeds, so a bundle says which one it
+   is for: the name in `bundle_feed` when the feed has one, or else the name the installed version has.
+3. **Every pack compiles** with this gateway's engine, the one that will run it.
+4. **Every pack passes its own tests**: each pack carries requests it must block and requests it
    must let through, and they run against the local engine. The rules are checked where they will
    run, not where they were written.
-4. **It is not older** than the version installed. A feed never goes back on its own, so a replayed
+5. **It is not older** than the version installed. A feed never goes back on its own, so a replayed
    old bundle cannot take a patch away.
 
 What fails any check is not installed, and the feed says why. A version that passes waits
@@ -68,8 +70,20 @@ the WAF rulesets page also says which rulesets a feed manages. In a leader/worke
 leader fetches and installs; workers get the rulesets like any entity.
 
 `packs` names the packs to install, by id; empty installs all of them. `headers` carry what a private
-feed asks for, a licence key for instance. `url` is `https://`, or `file:` for a bundle copied onto
-the machine, for an air-gapped install.
+feed asks for, a licence key for instance: a redirect to another server does not get them. `url` is
+`https://`, or `file:` for a bundle copied onto the machine, for an air-gapped install. The bundles read
+that way are the files of one directory, which the configuration of the gateway names:
+
+```json5
+otoroshi.admin-extensions.configurations.cloud-apim_extensions_waf {
+  rule-feeds {
+    file-dir = "/var/lib/otoroshi/feeds"
+  }
+}
+```
+
+The feed's `url` is then `file:///var/lib/otoroshi/feeds/bundle.json`. Without that setting, a `file:`
+feed is not read.
 
 A change of `packs`, or of the tenant and teams of the feed, applies to the installed version within
 half a minute, without waiting for the next one:
@@ -113,6 +127,7 @@ A bundle is JSON:
 
 | Field | Meaning |
 |---|---|
+| `feed` | The name of the feed. The same from one version to the next: a feed only takes the bundles that name it |
 | `version` | Any string, unique per version |
 | `published_at` | Milliseconds since the epoch. A version is never older than the installed one |
 | `packs[].id` | Lowercase letters, digits, `-` and `_`. Stable across versions |

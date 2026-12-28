@@ -124,6 +124,21 @@ function suiteCode(key, text) {
   return React.createElement('pre', { key: key, className: 'suite-code' }, text);
 }
 
+// a text next to a password looks like a sign-in form: a browser that knows the one of the backoffice
+// would fill it in, and what an administrator types to sign in would be saved with the entity
+const suiteUnfilled = (type, autocomplete) =>
+  class extends Component {
+    mark = (node) => node && node.querySelectorAll('input').forEach((input) => input.setAttribute('autocomplete', autocomplete));
+
+    render() {
+      const value = typeof this.props.value === 'string' ? this.props.value : '';
+      return React.createElement('div', { ref: this.mark }, React.createElement(TextInput, Object.assign({}, this.props, { type, value })));
+    }
+  };
+
+const SuiteAccountInput = suiteUnfilled('text', 'off');
+const SuiteSecretInput = suiteUnfilled('password', 'new-password');
+
 class ThreatFeedStatus extends Component {
   state = { status: null, refreshing: false, error: null };
 
@@ -612,7 +627,7 @@ class CrowdSecBouncersPage extends Component {
     enabled: { type: 'bool', props: { label: 'Enabled' } },
     lapi_url: { type: 'string', props: { label: 'LAPI url', placeholder: 'http://127.0.0.1:8080' } },
     api_key: {
-      type: 'password',
+      type: SuiteSecretInput,
       props: { label: 'Bouncer api key', help: 'From `cscli bouncers add`. Use a vault reference rather than the raw key.' },
     },
     poll_interval_seconds: { type: 'number', props: { label: 'Poll interval', suffix: 'seconds' } },
@@ -632,8 +647,8 @@ class CrowdSecBouncersPage extends Component {
     weight: { type: 'number', props: { label: 'Weight' } },
     tag: { type: 'string', props: { label: 'Tag' } },
     push_enabled: { type: 'bool', props: { label: 'Report detections back', help: 'Turns Otoroshi into a CrowdSec detector' } },
-    push_machine_id: { type: 'string', props: { label: 'Machine id', help: 'From `cscli machines add` — a bouncer key cannot write alerts' } },
-    push_password: { type: 'password', props: { label: 'Machine password' } },
+    push_machine_id: { type: SuiteAccountInput, props: { label: 'Machine id', help: 'From `cscli machines add` — a bouncer key cannot write alerts' } },
+    push_password: { type: SuiteSecretInput, props: { label: 'Machine password' } },
     push_scenario: { type: 'string', props: { label: 'Scenario name' } },
     push_interval_seconds: { type: 'number', props: { label: 'Push interval', suffix: 'seconds' } },
     push_max_batch: { type: 'number', props: { label: 'Max alerts per push' } },
@@ -1239,8 +1254,8 @@ class GeoDatabasesPage extends Component {
         help: 'A MaxMind DB file (.mmdb), raw, gzipped or in a tar.gz. {yyyy} and {MM} stand for the current month, then the previous one while the new file is not out.',
       },
     },
-    username: { type: 'string', props: { label: 'Username', help: 'Sent as basic auth: your account id, for MaxMind' } },
-    password: { type: 'password', props: { label: 'Password', help: 'Your license key, for MaxMind' } },
+    username: { type: SuiteAccountInput, props: { label: 'Account id', help: 'Sent as the user of a basic auth, with the license key' } },
+    password: { type: SuiteSecretInput, props: { label: 'License key' } },
     headers: { type: 'object', props: { label: 'Headers' } },
     refresh_interval_seconds: { type: 'number', props: { label: 'Check interval', suffix: 'seconds', help: 'An unchanged file is not downloaded again' } },
     timeout_millis: { type: 'number', props: { label: 'Timeout', suffix: 'ms' } },

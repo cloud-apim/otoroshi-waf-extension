@@ -196,6 +196,14 @@ otoroshi.admin-extensions.configurations.cloud-apim_extensions_waf {
     }
   }
 
+  // signed rule packs and virtual patches
+  rule-feeds {
+    // the directory the file: feeds are read from. without it, none is
+    // file-dir = "/var/lib/otoroshi/feeds"
+    // what a bundle can weigh, wherever it comes from
+    max-size-mb = 20
+  }
+
   // the ip reputation module
   reputation {
     // the module idles when no feed and no bouncer exists, so leaving this on costs nothing
@@ -236,6 +244,8 @@ otoroshi.admin-extensions.configurations.cloud-apim_extensions_waf {
 | `integration.max-cache-items` | `CLOUD_APIM_EXTENSIONS_WAF_INTEGRATION_MAX_CACHE_ITEMS` | `1000` |
 | `integration.log` | `CLOUD_APIM_EXTENSIONS_WAF_INTEGRATION_LOG` | `false` |
 | `waf.fail-open` | `CLOUD_APIM_EXTENSIONS_WAF_FAIL_OPEN` | `false` |
+| `rule-feeds.file-dir` | — | — |
+| `rule-feeds.max-size-mb` | — | `20` |
 | `reputation.enabled` | — | `true` |
 | `reputation.tick-interval-seconds` | — | `5` |
 | `reputation.geo.work-dir` | — | a temporary directory |

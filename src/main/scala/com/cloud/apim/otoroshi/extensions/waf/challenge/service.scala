@@ -140,9 +140,11 @@ class ChallengeService(
             method = "POST",
             url = provider.verifyUrl,
             headers = Seq("Content-Type" -> "application/x-www-form-urlencoded"),
-            body = None,
-            timeout = 10.seconds
-          ).copy(body = Some(JsString(form)))
+            body = Some(JsString(form)),
+            timeout = 10.seconds,
+            // the form carries the secret of the provider, for this url only
+            followRedirects = false
+          )
         )
         .map { response =>
           // every siteverify api in circulation answers with a top level "success" boolean
