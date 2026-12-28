@@ -111,7 +111,9 @@ class AlertIT extends munit.FunSuite {
   private def withRule[A](channel: JsObject)(f: JsObject => A): A = {
     val path = "/apis/waf.extensions.cloud-apim.com/v1/alert-rules"
     val id   = s"alert-rule_test_${System.nanoTime()}"
-    val res  = Gateway.post(path, Json.obj("id" -> id, "name" -> "from the vault", "channel" -> channel))
+    // on a route nobody has: the attacks of the suites that run at the same time are not for this rule
+    val rule = Json.obj("id" -> id, "name" -> "from the vault", "routes" -> Json.arr(s"$id-route"), "channel" -> channel)
+    val res  = Gateway.post(path, rule)
     assert(res.status < 300, res.body)
     // what the form holds: the rule as the admin api gives it
     try f(Gateway.await(Gateway.admin(s"$path/$id").get()).json.as[JsObject])

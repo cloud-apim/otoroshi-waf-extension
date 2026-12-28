@@ -4,7 +4,7 @@ import org.apache.pekko.actor.ActorSystem
 import org.apache.pekko.stream.Materializer
 import org.apache.pekko.util.ByteString
 
-import java.io.{ByteArrayOutputStream, DataInputStream}
+import java.io.{BufferedInputStream, ByteArrayOutputStream, DataInputStream}
 import java.net.{InetAddress, ServerSocket, Socket}
 import java.nio.charset.StandardCharsets
 import java.nio.file.{Files, Path}
@@ -35,7 +35,7 @@ class ScanSuite extends munit.FunSuite {
       while (!server.isClosed) {
         try {
           val socket: Socket = server.accept()
-          val in             = new DataInputStream(socket.getInputStream)
+          val in             = new DataInputStream(new BufferedInputStream(socket.getInputStream))
           val body           = read(in)
           received.add(body)
           answer(body).foreach(a => socket.getOutputStream.write(a.getBytes(StandardCharsets.ISO_8859_1)))
@@ -75,8 +75,15 @@ class ScanSuite extends munit.FunSuite {
 
   /** ICAP: headers, the encapsulated HTTP head, then a chunked body ending in a zero chunk. */
   private def readIcap(in: DataInputStream): Array[Byte] = {
-    val all = new ByteArrayOutputStream()
-    while (!all.toString(StandardCharsets.ISO_8859_1).endsWith("0\r\n\r\n")) all.write(in.read())
+    val end  = "0\r\n\r\n".getBytes(StandardCharsets.ISO_8859_1)
+    val all  = new ByteArrayOutputStream()
+    // how much of `end` the last bytes are: looking for it in all that was read, at each byte, took seconds
+    var seen = 0
+    while (seen < end.length) {
+      val b = in.readByte()
+      all.write(b)
+      seen = if (b == end(seen)) seen + 1 else if (b == end(0)) 1 else 0
+    }
     all.toByteArray
   }
 
