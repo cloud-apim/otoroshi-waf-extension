@@ -43,9 +43,12 @@ class AllowlistSuite extends munit.FunSuite {
 
   test("a bounded entry stops protecting once it lapses") {
     val (allowlist, bans) = fixture()
-    await(allowlist.allow(ip, "while we tune", "ops@example.com", Some(System.currentTimeMillis() + 30L)))
+    await(allowlist.allow(ip, "while we tune", "ops@example.com", Some(System.currentTimeMillis() + 1.hour.toMillis)))
     assert(await(bans.ban(ip, 1.hour, "scanner")).entry.isEmpty)
-    Thread.sleep(60L)
+    // the entry that ends soon comes after the refusal: a busy machine can take longer than that to ask for a ban
+    val until             = System.currentTimeMillis() + 30L
+    await(allowlist.allow(ip, "while we tune", "ops@example.com", Some(until)))
+    while (System.currentTimeMillis() <= until) Thread.sleep(10L)
     assert(await(bans.ban(ip, 1.hour, "scanner")).entry.isDefined, "an expired entry protects nobody")
   }
 
