@@ -26,7 +26,7 @@ An **alert rule** (`AlertRule`) says when to tell someone, and where.
 | `burst` | A route sees `burst_threshold` decisions within `burst_window_seconds` | the route |
 | `pattern` | The [pattern guard](./patterns.mdx) detects an attack with a score of at least `min_score`, whatever happens to its rule | the pattern |
 
-`categories` (`threat`, `honeypot`, `fail2ban`, `challenge`, `ban`, `traffic`, `api`, `upload`,
+`categories` (`threat`, `bot`, `honeypot`, `fail2ban`, `challenge`, `ban`, `traffic`, `api`, `upload`,
 `login`, `objects`, `patterns`, `leakage`, `sensitive_data`) and `routes` (ids or names) narrow what an incident or burst rule covers; empty
 means everything. `enforced_only`, on by default, keeps dry runs and monitoring from paging anyone.
 

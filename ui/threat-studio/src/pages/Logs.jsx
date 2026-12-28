@@ -36,6 +36,7 @@ import { itemsOf, NoExporterError, PERIODS, Q, runQuery } from '../lib/analytics
 const CATEGORIES = [
   { value: '', label: 'Every detector' },
   { value: 'threat', label: 'Threat' },
+  { value: 'bot', label: 'Bot guard' },
   { value: 'honeypot', label: 'Honeypot' },
   { value: 'fail2ban', label: 'Fail2ban' },
   { value: 'challenge', label: 'Challenge' },

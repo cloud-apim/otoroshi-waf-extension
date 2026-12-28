@@ -66,6 +66,9 @@ Actions are `allow`, `monitor` and `deny`. **There is no `challenge` action here
 crawler, give it a weight that reaches a `challenge` tier in your
 [threat policy](../fabric/policies.mdx). One challenge implementation, one place to reason about it.
 
+A caller the policy refuses, by a rule or as an impersonator, is recorded as a
+[security event](../reference/events.mdx) of category `bot`.
+
 The shipped defaults **deny nothing**: a policy that starts blocking crawlers the moment you install
 it is a trap.
 
