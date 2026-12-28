@@ -66,7 +66,7 @@ The ban it produces is read back from a node-local map, at no I/O cost per reque
 
 | Field | Default | What it does |
 |---|---|---|
-| `dry_run` | `true` | Count and report, never ban. See the note below — it is not fully inert |
+| `dry_run` | `true` | Count and report, never ban nor refuse. See the note below — it is not fully inert |
 | `max_retry` | `5` | Failures within the window before a ban |
 | `detect_time` | `10m` | The window. **Sliding**: every failure pushes it out |
 | `ban_time` | `1h` | How long the ban lasts |
@@ -74,7 +74,7 @@ The ban it produces is read back from a node-local map, at no I/O cost per reque
 | `counter_key` | `${route.id}-${req.ip}` | Expression language — what counts as *the same offender* |
 | `ban_scope` | `auto` | Who gets banned: `auto` is the most specific identity known, `ip` is always the address |
 | `url_rules` | `[]` | Path patterns, `allow` to count them, `block` to exclude them |
-| `ignored` | `[]` | Counter keys never counted. A wildcard (`*-probe`), `Ip(1.2.3.4)` or `Cidr(10.0.0.0/8)` |
+| `ignored` | `[]` | Callers never counted: `Ip(1.2.3.4)` or `Cidr(10.0.0.0/8)` against their address, whatever the counter key is, or a wildcard against the counter key (`*-probe`) |
 | `fabric_weight` | `3` | Charged to the [ledger](./bans.mdx#the-ledger) per counted failure. `0` disables the contribution |
 
 ### The status list is deliberately narrow
@@ -104,7 +104,8 @@ makes it enforceable by the [threat gate](./overview.mdx) and visible on the Ban
 
 :::caution Dry run stops this plugin banning, not the fabric
 In `dry_run`, fail2ban never issues a ban of its own — it counts, and it records a
-`would have banned` event when the threshold is reached.
+`would have banned` event when the threshold is reached. It refuses nobody either: a caller fail2ban
+banned from another route goes through, with one `would have refused` event per ban on this route.
 
 It still charges the ledger on every counted failure. That is the fabric working as designed, not a
 leak: with the default weight of `3` against a ledger threshold of `100`, a caller would need
@@ -142,7 +143,8 @@ Fail2ban emits the same `CloudApimSecurityEvent` as everything else, with `event
 ```
 
 One event per **outcome**, not per failed response — the counting is silent until it reaches the
-threshold. `outcome: "observed"` with the message `would have banned …` is what dry run produces.
+threshold. `outcome: "observed"` with the message `would have banned …` or `would have refused …` is
+what dry run produces.
 
 Active bans, with their evidence, are on the Bans page; they carry the tag `fail2ban`.
 
