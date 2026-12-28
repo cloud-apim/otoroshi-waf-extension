@@ -192,6 +192,17 @@ class AlertSuite extends munit.FunSuite {
     assertEquals(((masked \ "action_id").as[Int], (masked \ "disposition_id").as[Int]), (4, 11))
   }
 
+  test("a security event has one id, the one its OCSF finding refers to") {
+    val event = CloudApimSecurityEvent(
+      category = "waf", action = "deny", outcome = "blocked", severity = 4, identity = ClientIdentity("203.0.113.7"), score = 90, tags = Seq.empty,
+      signals = JsArray(), routeId = None, routeName = None, node = "node-1", incidentId = None, incidentCount = 1, message = "SQL injection"
+    )
+    val finding = Ocsf.decision(
+      event.`@id`, 1000L, "waf", "deny", true, 4, event.identity, 90, Seq.empty, JsArray(), None, None, None, "SQL injection", "node-1"
+    )
+    assertEquals((finding \ "finding_info" \ "uid").as[String], event.`@id`)
+  }
+
   test("an alert is an OCSF Detection Finding too") {
     val o = Ocsf.alert(sample)
     assertEquals((o \ "class_uid").as[Int], 2004)
