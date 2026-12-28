@@ -98,4 +98,68 @@ class ThreatFeedIT extends munit.FunSuite {
       waitUntil("the list of the second url")(lists(id, "10.0.0.1"))
     } finally server.stop()
   }
+
+  test("the urls of the sources are shown with their vault references, and the errors without what they hold") {
+    // a vault every install has, and a secret every machine has: the environment, and the home directory
+    val reference = "${vault://env/HOME}"
+    val secret    = sys.env("HOME")
+    val group     = "/apis/waf.extensions.cloud-apim.com/v1"
+    val suffix    = java.util.UUID.randomUUID().toString.take(8)
+    // answers what it was asked, the way many servers do
+    val server    = Await.result(
+      Http()(using Gateway.system)
+        .newServerAt("127.0.0.1", 0)
+        .bindSync(request => HttpResponse(StatusCodes.NotFound, entity = HttpEntity(s"Cannot GET ${request.uri.toRelative}"))),
+      10.seconds
+    )
+    val called    = s"http://127.0.0.1:${server.localAddress.getPort}/lists$reference/all?key=$reference"
+    val sources   = Seq(
+      ("threat-feeds", s"threat-feed_$suffix", Json.obj("url" -> called, "action" -> "monitor")),
+      // not a url: the exception repeats it
+      ("threat-feeds", s"threat-feed_broken_$suffix", Json.obj("url" -> s"http://127.0.0.1:1/a b$reference", "action" -> "monitor")),
+      ("asn-databases", s"asn-database_$suffix", Json.obj("url" -> called)),
+      ("geo-databases", s"geo-database_$suffix", Json.obj("url" -> called)),
+      ("crowdsec-bouncers", s"crowdsec-bouncer_$suffix", Json.obj("lapi_url" -> s"http://127.0.0.1:${server.localAddress.getPort}/lapi$reference", "api_key" -> "k")),
+      ("rule-feeds", s"rule-feed_$suffix", Json.obj("url" -> called, "allow_unsigned" -> true)),
+      ("rule-feeds", s"rule-feed_broken_$suffix", Json.obj("url" -> s"http://127.0.0.1:1/a b$reference", "allow_unsigned" -> true))
+    )
+    def answer(route: String, body: Option[JsValue] = None): play.api.libs.ws.WSResponse = {
+      val path = s"/api/extensions/cloud-apim/extensions/waf/$route"
+      val res  = body.fold(Gateway.await(Gateway.admin(path).get()))(Gateway.post(path, _))
+      assertEquals(res.status, 200, res.body)
+      assert(!res.body.contains(secret), s"$route shows the secret: ${res.body}")
+      res
+    }
+    try {
+      sources.foreach { case (plural, id, fields) =>
+        val res = Gateway.post(s"$group/$plural", Json.obj("id" -> id, "name" -> id, "enabled" -> true) ++ fields)
+        assert(res.status < 300, s"could not create $id: ${res.status} ${res.body}")
+      }
+      Gateway.await(Gateway.instance.env.adminExtensions.extension[CloudApimWafExtension].get.syncStates())
+      answer("reputation/_refresh", Some(Json.obj("feed" -> s"threat-feed_$suffix")))
+      answer("reputation/_refresh", Some(Json.obj("feed" -> s"threat-feed_broken_$suffix")))
+      answer("reputation/_refresh", Some(Json.obj("asn" -> true)))
+      answer("reputation/_refresh", Some(Json.obj("geo" -> true)))
+      answer("reputation/_crowdsec_sync", Some(Json.obj("bouncer" -> s"crowdsec-bouncer_$suffix")))
+      answer("feeds/_refresh", Some(Json.obj("id" -> s"rule-feed_$suffix")))
+      answer("feeds/_refresh", Some(Json.obj("id" -> s"rule-feed_broken_$suffix")))
+
+      val status = answer("reputation/_status").json
+      def of(kind: String, id: String): JsValue = (status \ kind).as[Seq[JsValue]].find(s => (s \ "id").as[String] == id).get
+      Seq("feeds" -> s"threat-feed_$suffix", "asn" -> s"asn-database_$suffix", "geo" -> s"geo-database_$suffix").foreach { case (kind, id) =>
+        assertEquals((of(kind, id) \ "url").as[String], s"http://127.0.0.1:${server.localAddress.getPort}/lists$reference/all?…")
+        assert((of(kind, id) \ "snapshot" \ "error").as[String].contains("404"), of(kind, id).toString)
+      }
+      assert((of("feeds", s"threat-feed_broken_$suffix") \ "snapshot" \ "error").asOpt[String].isDefined)
+      assert((of("crowdsec", s"crowdsec-bouncer_$suffix") \ "store" \ "last_error").asOpt[String].isDefined)
+      assertEquals((of("crowdsec", s"crowdsec-bouncer_$suffix") \ "lapi_url").as[String], s"http://127.0.0.1:${server.localAddress.getPort}/lapi$reference")
+
+      val rules = (answer("feeds/_status").json \ "feeds").as[Seq[JsValue]].filter(f => (f \ "id").as[String].endsWith(suffix))
+      assertEquals(rules.count(f => (f \ "state" \ "last_error").asOpt[String].isDefined), 2, rules.toString)
+    } finally {
+      sources.foreach { case (plural, id, _) => Gateway.delete(s"$group/$plural/$id") }
+      Await.result(server.unbind(), 10.seconds)
+      ()
+    }
+  }
 }
