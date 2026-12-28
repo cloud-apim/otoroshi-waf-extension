@@ -30,12 +30,14 @@ import scala.concurrent.{ExecutionContext, Future}
 import scala.util.{Failure, Success, Try}
 
 object CloudApimWafKeys {
-  val SecLangEngineKey = TypedKey[ContextualCloudApimWafConfig]("otoroshi.next.plugins.SecLangEngine")
-  // one exchange is evaluated twice when response inspection is on; the learning window's headline
-  // numbers are per request, so the second half must not charge them again
-  val LearningCountedKey = TypedKey[Boolean]("cloud-apim.waf.learning.counted")
-  // the WAF this route asks for cannot run, and waf.fail-open says not to let the request through
-  val UnavailableKey = TypedKey[String]("cloud-apim.waf.unavailable")
+  // one entry per instance of the plugin, by its index in the chain: a request can go through several,
+  // and two of them can run the same config
+  val SecLangEngineKey = TypedKey[Map[Int, ContextualCloudApimWafConfig]]("otoroshi.next.plugins.SecLangEngine")
+  // one exchange is evaluated twice when response inspection is on, and a config runs twice when two
+  // instances name it; the learning window's headline numbers are per request, so each config charges
+  // them once. The configs that did, for the requests seen and for the ones that matched
+  val LearningSeenKey = TypedKey[Set[String]]("cloud-apim.waf.learning.seen")
+  val LearningCountedKey = TypedKey[Set[String]]("cloud-apim.waf.learning.counted")
 }
 
 case class ContextualCloudApimWafConfig(engine: WafExchange, config: CloudApimWafConfig) {
@@ -420,6 +422,23 @@ class CloudApimWaf extends NgRequestTransformer {
   }
 
   /**
+   * The settings of this instance, read from the slot each time.
+   *
+   * `cachedConfig` goes by the index in the chain. The plugins of an apikey or of a plan run their
+   * first phases in a chain of their own and then join the one of the route: the same index names
+   * one WAF, then another.
+   */
+  private def refOf(ctx: NgCachedConfigContext): CloudApimWafConfigRef =
+    ctx.rawConfig(CloudApimWafConfigRef.format).getOrElse(CloudApimWafConfigRef("none"))
+
+  /** Whether this is the first time `key` is marked for this config on this request. */
+  private def firstOf(attrs: TypedMap, key: TypedKey[Set[String]], configId: String): Boolean = {
+    val marked = attrs.get(key).getOrElse(Set.empty[String])
+    if (!marked.contains(configId)) attrs.put(key -> (marked + configId))
+    !marked.contains(configId)
+  }
+
+  /**
    * Keeps the match as a tuning candidate, alongside reporting it.
    *
    * Only what an exclusion can be written against is retained — see [[TuningStore.recordAll]] — so
@@ -445,8 +464,7 @@ class CloudApimWaf extends NgRequestTransformer {
         path = request.path,
         blocked = blocked
       )
-      val first = attrs.get(CloudApimWafKeys.LearningCountedKey).isEmpty
-      if (first) attrs.put(CloudApimWafKeys.LearningCountedKey -> true)
+      val first = firstOf(attrs, CloudApimWafKeys.LearningCountedKey, config.id)
       ext.learning.observe(
         configRef = config.id,
         events = res.events,
@@ -529,22 +547,29 @@ class CloudApimWaf extends NgRequestTransformer {
       emptyBody = true,
     )
 
+  /**
+   * The exchange of one instance, kept for its response half.
+   *
+   * Not in `beforeRequest`: the chain can be composed again after it, with the plugins of the apikey
+   * in it, and an instance only keeps its index from the request transformers on.
+   */
+  private def openExchange(attrs: TypedMap, idx: Int, config: CloudApimWafConfig, shared: SharedWafEngine): ContextualCloudApimWafConfig = {
+    val opened = ContextualCloudApimWafConfig(shared.exchange(), config)
+    attrs.put(CloudApimWafKeys.SecLangEngineKey -> (attrs.get(CloudApimWafKeys.SecLangEngineKey).getOrElse(Map.empty) + (idx -> opened)))
+    opened
+  }
+
   override def beforeRequest(
     ctx: NgBeforeRequestContext
   )(using env: Env, ec: ExecutionContext, mat: Materializer): Future[Unit] = {
-    val config = ctx.cachedConfig(internalName)(CloudApimWafConfigRef.format).getOrElse(CloudApimWafConfigRef("none"))
-    // the rules the config composes to, not only the ones written inside it, compiled once per change
-    CloudApimWafPlugins.resolve(config.ref) match {
-      case WafResolution.Off                            => ().vfuture
+    CloudApimWafPlugins.resolve(refOf(ctx).ref) match {
+      case WafResolution.Off                       => ().vfuture
       // this callback cannot answer: the request transformer refuses it
-      case WafResolution.Unavailable(reason)            =>
-        ctx.attrs.put(CloudApimWafKeys.UnavailableKey -> reason)
-        ().vfuture
-      case WafResolution.Ready(ext, wafConfig, engine) =>
+      case WafResolution.Unavailable(_)            => ().vfuture
+      case WafResolution.Ready(ext, wafConfig, _) =>
         // every request the configuration looks at, matched or not: the denominator of every rate a
         // learning report quotes
-        ext.learning.observeRequest(wafConfig.id)
-        ctx.attrs.put(CloudApimWafKeys.SecLangEngineKey -> ContextualCloudApimWafConfig(engine.exchange(), wafConfig))
+        if (firstOf(ctx.attrs, CloudApimWafKeys.LearningSeenKey, wafConfig.id)) ext.learning.observeRequest(wafConfig.id)
         // the engine asks @rbl synchronously: give the blocklists a short head start, never more
         ext.reputation.rbl.warm(ctx.request.theIpAddress, ext.rblZones(wafConfig))
     }
@@ -553,19 +578,21 @@ class CloudApimWaf extends NgRequestTransformer {
   override def afterRequest(
     ctx: NgAfterRequestContext
   )(using env: Env, ec: ExecutionContext, mat: Materializer): Future[Unit] = {
-    ctx.attrs.get(CloudApimWafKeys.SecLangEngineKey).foreach(_.close())
+    ctx.attrs.get(CloudApimWafKeys.SecLangEngineKey).foreach(_.values.foreach(_.close()))
     ().vfuture
   }
 
   override def transformRequest(
     ctx: NgTransformerRequestContext
   )(using env: Env, ec: ExecutionContext, mat: Materializer): Future[Either[Result, NgPluginHttpRequest]] = {
-    val ref = ctx.cachedConfig(internalName)(CloudApimWafConfigRef.format).getOrElse(CloudApimWafConfigRef("none"))
-    ctx.attrs.get(CloudApimWafKeys.SecLangEngineKey) match {
-      case None if ctx.attrs.get(CloudApimWafKeys.UnavailableKey).isDefined =>
+    val ref = refOf(ctx)
+    // the rules the config composes to, not only the ones written inside it, compiled once per change
+    CloudApimWafPlugins.resolve(ref.ref) match {
+      case WafResolution.Unavailable(_)           =>
         craftBlock(503, ctx.request, ctx.attrs, ctx.route, ctx.report.getDurationNow(), ctx.report.getOverheadInNow()).map(Left.apply)
-      case None                                              => ctx.otoroshiRequest.rightf
-      case Some(ContextualCloudApimWafConfig(engine, config)) => {
+      case WafResolution.Off                      => ctx.otoroshiRequest.rightf
+      case WafResolution.Ready(_, config, shared) => {
+        val engine  = openExchange(ctx.attrs, ctx.idx, config, shared).engine
         val payload = CloudApimWafTrailEvent.caller(ctx.request, ctx.attrs) ++ Json.obj("request" -> ctx.otoroshiRequest.json)
         def deny(status: Int) = craftBlock(
           status, ctx.request, ctx.attrs, ctx.route, ctx.report.getDurationNow(), ctx.report.getOverheadInNow()
@@ -628,8 +655,13 @@ class CloudApimWaf extends NgRequestTransformer {
   override def transformResponse(
     ctx: NgTransformerResponseContext
   )(using env: Env, ec: ExecutionContext, mat: Materializer): Future[Either[Result, NgPluginHttpResponse]] = {
-    val ref = ctx.cachedConfig(internalName)(CloudApimWafConfigRef.format).getOrElse(CloudApimWafConfigRef("none"))
-    ctx.attrs.get(CloudApimWafKeys.SecLangEngineKey) match {
+    val ref = refOf(ctx)
+    // the request half opened it, unless a conditional plugin only runs this one
+    val opened = ctx.attrs.get(CloudApimWafKeys.SecLangEngineKey).flatMap(_.get(ctx.idx)).orElse(CloudApimWafPlugins.resolve(ref.ref) match {
+      case WafResolution.Ready(_, config, shared) => openExchange(ctx.attrs, ctx.idx, config, shared).some
+      case _                                      => None
+    })
+    opened match {
       case None                                                                                            => ctx.otoroshiResponse.rightf
       // the media type alone, so the `; charset=utf-8` that almost every real header carries stops
       // turning an allowlist into a filter that excludes everything
