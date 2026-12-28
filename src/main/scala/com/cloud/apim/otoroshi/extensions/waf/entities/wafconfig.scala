@@ -67,7 +67,7 @@ case class CloudApimWafConfig(
       maxRatio = maxInputCompressionRatio.getOrElse(CloudApimWafConfig.defaultMaxCompressionRatio)
     )
 
-  /** A body in an encoding the WAF cannot read is a body no rule can see: refused by default. */
+  /** A body in an encoding the WAF cannot read, or that does not parse, is a body no rule can see: refused by default. */
   def rejectsUndecodableBody: Boolean =
     !undecodableBodyAction.trim.equalsIgnoreCase(CloudApimWafConfig.UndecodableInspectRaw)
 

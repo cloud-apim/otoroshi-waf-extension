@@ -26,14 +26,15 @@ class WafBodyIT extends munit.FunSuite {
       inspectOutput: Boolean = false,
       outputMimetypes: Seq[String] = Seq.empty,
       oversize: String = "inspect_prefix",
-      extra: play.api.libs.json.JsObject = Json.obj()
+      extra: play.api.libs.json.JsObject = Json.obj(),
+      block: Boolean = true
   ): String = Gateway.createWafConfig(
     extra ++ Json.obj(
       "id"                   -> s"waf-config_${java.util.UUID.randomUUID().toString.take(8)}",
       "name"                 -> "it",
       "description"          -> "",
       "enabled"              -> true,
-      "block"                -> true,
+      "block"                -> block,
       "inspect_input_body"   -> true,
       "inspect_output_body"  -> inspectOutput,
       "input_body_limit"     -> inputLimit,
@@ -246,6 +247,44 @@ class WafBodyIT extends munit.FunSuite {
       assertEquals(Gateway.call(r2, "/", "POST", Some(ByteString("opaque")), "text/plain", zstd).status, 200)
     } finally {
       Gateway.deleteRoute(r1); Gateway.deleteRoute(r2); Gateway.deleteWafConfig(strict); Gateway.deleteWafConfig(lenient); backend.stop()
+    }
+  }
+
+  test("a body that does not parse as what it claims to be is refused, or inspected as it is when configured so") {
+    val backend  = new TestBackend()(using Gateway.system, Gateway.mat, Gateway.ec)
+    val argsRule = Seq(s"""SecRule ARGS "@contains $marker" "id:9010,phase:2,deny,status:403"""", "SecRuleEngine On")
+    val strict   = wafConfig(argsRule)
+    val lenient  = wafConfig(argsRule, extra = Json.obj("undecodable_body_action" -> "inspect_raw"))
+    val watching = wafConfig(argsRule, block = false)
+    val routes   = Seq(strict, lenient, watching).zipWithIndex.map { case (ref, i) => Gateway.createRoute(s"parsed-$i", backend.port, Seq(wafPlugin(ref))) }
+    try {
+      def send(i: Int, contentType: String, body: String): Int =
+        Gateway.call(routes(i), "/", "POST", Some(ByteString(body)), contentType).status
+      val json = "application/json"
+      def form(boundary: String): String =
+        s"--$boundary\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n$marker\r\n--$boundary--\r\n"
+
+      assertEquals(send(0, json, """{"a":"b"}"""), 200)
+      assertEquals(send(0, json, s"""{"a":"$marker"}"""), 403)
+      assertEquals(send(0, json, s"""\uFEFF{"a":"$marker"}"""), 403)
+      assertEquals(send(0, json, s"""\uFEFF{"a":"b"}"""), 200)
+      val forwarded = backend.calls.get()
+      assertEquals(send(0, json, s"""{'a':'$marker'}"""), 400)
+      assertEquals(send(0, json, s"""{"a":"b"} {"a":"$marker"}"""), 400)
+      assertEquals(send(0, "application/xml", s"<a>$marker"), 400)
+      // of a parameter given twice, Play's server keeps the last one, for the WAF and for the backend
+      assertEquals(send(0, "multipart/form-data; boundary=x; boundary=y", form("y")), 403)
+      assertEquals(send(0, "multipart/form-data; boundary*=utf-8''x; boundary=y", form("y")), 400)
+      assertEquals(send(0, "multipart/form-data", form("y")), 400)
+      assertEquals(send(0, "multipart/form-data; boundary=y", form("y")), 403)
+      assertEquals(backend.calls.get(), forwarded, "nothing of these reached the backend")
+
+      // left to the config, and never refused in monitoring
+      Seq(1, 2).foreach(i => assertEquals(send(i, json, s"""{'a':'$marker'}"""), 200, s"$i"))
+    } finally {
+      routes.foreach(Gateway.deleteRoute)
+      Seq(strict, lenient, watching).foreach(Gateway.deleteWafConfig)
+      backend.stop()
     }
   }
 

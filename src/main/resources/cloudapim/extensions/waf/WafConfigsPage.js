@@ -220,8 +220,8 @@ class WafConfigsPage extends Component {
     undecodable_body_action: {
       type: 'select',
       props: {
-        label: 'Body in an unreadable encoding',
-        help: 'A request body compressed in an encoding the WAF cannot decode (zstd, a chain of codings) is a body no rule can read',
+        label: 'Body no rule can read',
+        help: 'A request body in an encoding the WAF cannot decode (zstd, a chain of codings), or that does not parse as the JSON, the XML or the multipart its content type says',
         possibleValues: [
           { label: 'Reject the request', value: 'reject' },
           { label: 'Inspect it as it is', value: 'inspect_raw' },
