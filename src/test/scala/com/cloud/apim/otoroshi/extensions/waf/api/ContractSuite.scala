@@ -126,6 +126,138 @@ class ContractSuite extends munit.FunSuite {
     assertEquals(check(Map("debug" -> Seq("1")), unknown = true), Seq(("unknown_parameter", "query debug")))
   }
 
+  private def compile(servers: String = "", paths: String, components: String = "", basePath: String = ""): CompiledContract =
+    ContractCompiler.compile(s"""{"openapi":"3.0.3","info":{"title":"t","version":"1"}$servers,"paths":{$paths}$components}""", basePath).fold(e => fail(e), identity)
+
+  private def get(parameters: String*): String = s"""{"get":{"parameters":[${parameters.mkString(",")}],"responses":{"200":{"description":"ok"}}}}"""
+
+  test("a path parameter can be a part of its segment, and the more literal path wins") {
+    def path(name: String) = s"""{"name":"$name","in":"path","required":true,"schema":{"type":"string","maxLength":8}}"""
+    val c = compile(paths =
+      s""""/files/{name}.json":${get(path("name"))},"/files/{id}":${get(path("id"))},"/files/all.json":${get()},"/diff/{from}...{to}":${get(path("from"), path("to"))}"""
+    )
+    def matched(p: String) = c.resolve("GET", p).toOption.flatten.map(m => (m.operation.path, m.params))
+    assertEquals(matched("/files/report.json"), Some(("/files/{name}.json", Map("name" -> "report"))))
+    assertEquals(matched("/files/my%20report.json"), Some(("/files/{name}.json", Map("name" -> "my report"))))
+    assertEquals(matched("/files/a.json.json"), Some(("/files/{name}.json", Map("name" -> "a.json"))))
+    assertEquals(matched("/files/all.json"), Some(("/files/all.json", Map.empty[String, String])))
+    assertEquals(matched("/files/42"), Some(("/files/{id}", Map("id" -> "42"))))
+    assertEquals(matched("/files/.json"), Some(("/files/{id}", Map("id" -> ".json"))), "a parameter is never empty")
+    assertEquals(matched("/diff/v1...v2"), Some(("/diff/{from}...{to}", Map("from" -> "v1", "to" -> "v2"))))
+    assertEquals(c.resolve("GET", "/diff/v1..v2").left.map(_.kind), Left("unknown_path"))
+    val m = c.resolve("GET", "/diff/v1...v2").toOption.flatten.get
+    assertEquals(m.objectId, Some("v1/v2"))
+    assertEquals(c.checkParameters(m, Map.empty, Map.empty, false), Seq.empty)
+    val long = c.resolve("GET", "/files/much-too-long.json").toOption.flatten.get
+    assertEquals(c.checkParameters(long, Map.empty, Map.empty, false).map(v => (v.kind, v.where)), Seq(("invalid_parameter", "path name")))
+    assertEquals(AuthPosture.samplePath("/v1", "/files/{name}.json"), "/v1/files/1.json")
+  }
+
+  test("the variables of a server have their default, and what they leave out is said") {
+    def of(url: String, variables: String) = compile(s""","servers":[{"url":"$url","variables":{$variables}}]""", s""""/pets":${get()}""")
+    val region = of("https://{region}.example.com/v1", """"region":{"default":"eu"}""")
+    assertEquals((region.basePath, region.warnings), ("/v1", Seq.empty[String]))
+    val base   = of("https://api.example.com/{version}", """"version":{"default":"v2","enum":["v1","v2"]}""")
+    assertEquals(base.basePath, "/v2")
+    assert(base.warnings.exists(_.contains("version")), s"${base.warnings}")
+    val broken = of("https://api.example.com/{version}", "")
+    assertEquals(broken.basePath, "")
+    assert(broken.warnings.exists(_.contains("version")), s"${broken.warnings}")
+    val chosen = compile(""","servers":[{"url":"https://api.example.com/{version}"}]""", s""""/pets":${get()}""", basePath = "/v3")
+    assertEquals((chosen.basePath, chosen.warnings), ("/v3", Seq.empty[String]), "the servers are not used")
+  }
+
+  test("query parameters are read in the style they declare") {
+    def query(name: String, schema: String, more: String = "") = s"""{"name":"$name","in":"query","schema":$schema$more}"""
+    val ints    = """{"type":"array","maxItems":3,"items":{"type":"integer"}}"""
+    val filter  = """{"type":"object","required":["age"],"additionalProperties":false,"properties":{"age":{"type":"integer"},"tags":{"type":"array","items":{"type":"integer"}},"in":{"type":"object"}}}"""
+    val c       = compile(paths = s""""/a":${get(
+        query("pipes", ints, ""","style":"pipeDelimited""""),
+        query("spaces", ints, ""","style":"spaceDelimited""""),
+        query("each", ints, ""","style":"pipeDelimited","explode":true"""),
+        query("filter", filter, ""","style":"deepObject""""),
+        query("flat", filter, ""","explode":false""")
+      )},"/b":${get(query("where", filter), query("page", """{"type":"integer"}"""))},"/c":${get(query("open", """{"type":"object","additionalProperties":{"type":"integer"}}"""), query("page", """{"type":"string"}"""))}""")
+    def check(path: String)(values: (String, Seq[String])*) =
+      c.checkParameters(c.resolve("GET", path).toOption.flatten.get, values.toMap, Map.empty, true).map(v => (v.kind, v.where))
+    assertEquals(check("/a")("pipes" -> Seq("1|2|3"), "spaces" -> Seq("1 2 3"), "each" -> Seq("1", "2")), Seq.empty)
+    assertEquals(check("/a")("pipes" -> Seq("1|x")), Seq(("invalid_parameter", "query pipes")))
+    assertEquals(check("/a")("spaces" -> Seq("1 2 3 4")), Seq(("invalid_parameter", "query spaces")))
+    assertEquals(check("/a")("filter[age]" -> Seq("10"), "filter[tags]" -> Seq("1", "2")), Seq.empty)
+    assertEquals(check("/a")("filter[age]" -> Seq("ten")), Seq(("invalid_parameter", "query filter")))
+    assertEquals(check("/a")("filter[admin]" -> Seq("1"), "filter[age]" -> Seq("10")), Seq(("invalid_parameter", "query filter")))
+    assertEquals(check("/a")("filter[in][deep]" -> Seq("1")), Seq.empty, "nothing says how a nested object is written")
+    assertEquals(check("/a")("filters[age]" -> Seq("10")), Seq(("unknown_parameter", "query filters[age]")))
+    assertEquals(check("/a")("flat" -> Seq("age,10")), Seq.empty)
+    assertEquals(check("/a")("flat" -> Seq("age,ten")), Seq(("invalid_parameter", "query flat")))
+    // the default of an object: each of its properties is a parameter
+    assertEquals(check("/b")("age" -> Seq("10"), "page" -> Seq("2")), Seq.empty)
+    assertEquals(check("/b")("age" -> Seq("ten")), Seq(("invalid_parameter", "query where")))
+    assertEquals(check("/b")("debug" -> Seq("1")), Seq(("unknown_parameter", "query debug")))
+    assertEquals(check("/b")(), Seq.empty, "it is not required")
+    assertEquals(check("/c")("anything" -> Seq("1"), "page" -> Seq("two")), Seq.empty)
+    assertEquals(check("/c")("anything" -> Seq("one")), Seq(("invalid_parameter", "query open")))
+  }
+
+  test("a required object is written as nothing when it is empty, which its schema judges") {
+    def of(style: String, required: String) = compile(paths =
+      s""""/a":${get(s"""{"name":"page","in":"query","required":true,"style":"$style","schema":{"type":"object","required":[$required],"properties":{"size":{"type":"integer"}}}}""")}"""
+    )
+    Seq("form", "deepObject").foreach { style =>
+      def check(c: CompiledContract) = c.checkParameters(c.resolve("GET", "/a").toOption.flatten.get, Map.empty, Map.empty, true).map(_.where)
+      assertEquals(check(of(style, "")), Seq.empty, style)
+      assertEquals(check(of(style, """"size"""")), Seq("query page"), style)
+    }
+  }
+
+  test("a list of a path or of a header is separated by commas, exploded or not") {
+    val ints = """{"type":"array","items":{"type":"integer"}}"""
+    val c    = compile(paths = s""""/a/{ids}":${get(
+        s"""{"name":"ids","in":"path","required":true,"explode":true,"schema":$ints}""",
+        s"""{"name":"X-Ids","in":"header","explode":true,"schema":$ints}""",
+        """{"name":"X-Point","in":"header","explode":true,"schema":{"type":"object","properties":{"x":{"type":"integer"}}}}"""
+      )}""")
+    def check(path: String, headers: (String, String)*) =
+      c.checkParameters(c.resolve("GET", path).toOption.flatten.get, Map.empty, headers.toMap, true).map(v => (v.kind, v.where))
+    assertEquals(check("/a/1,2,3", "x-ids" -> "1, 2", "x-point" -> "x=1,y=2"), Seq.empty)
+    assertEquals(check("/a/1,b", "x-ids" -> "1, b", "x-point" -> "x=a"), Seq(("invalid_parameter", "path ids"), ("invalid_parameter", "header X-Ids"), ("invalid_parameter", "header X-Point")))
+  }
+
+  test("a cookie is checked as it reads once decoded, and an exploded list in one is left alone") {
+    val c = compile(paths = s""""/a":${get(
+        """{"name":"plan","in":"cookie","required":true,"schema":{"type":"string","enum":["pay as you go","free"]}}""",
+        """{"name":"ids","in":"cookie","schema":{"type":"array","items":{"type":"integer"}}}"""
+      )}""")
+    def check(cookies: (String, String)*) =
+      c.checkParameters(c.resolve("GET", "/a").toOption.flatten.get, Map.empty, Map.empty, true, cookies.toMap).map(v => (v.kind, v.where))
+    assertEquals(check("plan" -> "pay%20as%20you%20go", "ids" -> "a", "theme" -> "dark"), Seq.empty)
+    assertEquals(check("plan" -> "gold"), Seq(("invalid_parameter", "cookie plan")))
+    assertEquals(check(), Seq(("missing_parameter", "cookie plan")))
+  }
+
+  test("a style that is not read accuses nobody, and is a warning") {
+    val c = compile(paths = s""""/a/{id}":${get(
+        """{"name":"id","in":"path","required":true,"style":"matrix","schema":{"type":"integer"}}""",
+        """{"name":"where","in":"query","content":{"application/json":{"schema":{"type":"object"}}}}"""
+      )}""")
+    val m = c.resolve("GET", "/a/;id=4").toOption.flatten.get
+    assertEquals(c.checkParameters(m, Map("where" -> Seq("{}")), Map.empty, true), Seq.empty)
+    assert(c.warnings.exists(_.contains("path id")), s"${c.warnings}")
+    assert(c.warnings.exists(_.contains("query where")), s"${c.warnings}")
+  }
+
+  test("an apikey the contract asks for in the query is a declared parameter") {
+    val schemes = ""","components":{"securitySchemes":{"key":{"type":"apiKey","in":"query","name":"api_key"},"other":{"type":"apiKey","in":"header","name":"X-Key"}}}"""
+    def secured(security: String) = s"""{"get":{$security"responses":{"200":{"description":"ok"}}}}"""
+    val c       = compile(paths = s""""/a":${secured(""""security":[{"key":[]},{"other":[]}],""")},"/b":${secured(""""security":[{"other":[]}],""")},"/c":${secured("")}""", components = schemes)
+    def check(path: String, name: String) =
+      c.checkParameters(c.resolve("GET", path).toOption.flatten.get, Map(name -> Seq("secret")), Map.empty, true).map(_.kind)
+    assertEquals(check("/a", "api_key"), Seq.empty)
+    assertEquals(check("/a", "X-Key"), Seq("unknown_parameter"))
+    assertEquals(check("/b", "api_key"), Seq("unknown_parameter"), "this operation does not take it")
+    assertEquals(check("/c", "api_key"), Seq.empty, "the contract does not say which operations take it")
+  }
+
   test("a required header is required, and its format asserted") {
     val m = op("POST", "/v1/pets")
     assertEquals(contract.checkParameters(m, Map.empty, Map.empty, false).map(_.kind), Seq("missing_parameter"))

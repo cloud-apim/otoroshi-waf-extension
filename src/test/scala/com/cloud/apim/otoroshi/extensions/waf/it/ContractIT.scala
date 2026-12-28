@@ -66,7 +66,7 @@ class ContractIT extends munit.FunSuite {
     IdentityRef("ip", s"198.18.${r.nextInt(250)}.${1 + r.nextInt(250)}")
   }
 
-  private def contract(): String = {
+  private def contract(spec: String = spec): String = {
     val id      = s"api-contract_it_${java.util.UUID.randomUUID().toString.take(8)}"
     val created = Gateway.post("/apis/waf.extensions.cloud-apim.com/v1/api-contracts", Json.obj("id" -> id, "name" -> "pets", "spec" -> spec))
     assert(created.status < 300, created.body)
@@ -108,6 +108,41 @@ class ContractIT extends munit.FunSuite {
       assertEquals(call(route, who, "/v1/pets", "POST", None).status, 400, "a body is required")
       assertEquals(backend.calls.get(), 2L, "nothing refused reached the backend")
       assert(mod.incidents.byKey(who.key).exists(_.tags.contains("api:unknown_path")))
+    } finally {
+      Gateway.deleteRoute(route); backend.stop()
+      Gateway.delete(s"/apis/waf.extensions.cloud-apim.com/v1/api-contracts/$id")
+    }
+  }
+
+  test("cookies are parameters too, and a request is read as its contract writes it") {
+    val id      = contract(
+      """openapi: 3.0.3
+        |info: { title: files, version: "1" }
+        |servers: [ { url: "https://{region}.example.com/v1", variables: { region: { default: eu } } } ]
+        |paths:
+        |  /files/{name}.json:
+        |    get:
+        |      parameters:
+        |        - { name: name, in: path, required: true, schema: { type: string } }
+        |        - { name: tenant, in: cookie, required: true, schema: { type: integer } }
+        |        - { name: filter, in: query, style: deepObject, schema: { type: object, properties: { size: { type: integer } } } }
+        |      responses:
+        |        "200": { description: ok }
+        |""".stripMargin
+    )
+    val who     = caller()
+    val backend = new TestBackend()(using Gateway.system, Gateway.mat, Gateway.ec)
+    val config  = Json.obj("contract" -> id, "mode" -> "enforce", "expose_errors" -> true, "reject_unknown_query_params" -> true)
+    val route   = Gateway.createRoute("api1-styles", backend.port, Seq(plugin(config)))
+    def get(path: String, cookie: Option[String]): WSResponse =
+      Gateway.call(route, path = path, headers = Seq("X-Forwarded-For" -> who.value) ++ cookie.map("Cookie" -> _))
+    try {
+      assertEquals(get("/v1/files/report.json?filter%5Bsize%5D=10", Some("theme=dark; tenant=12")).status, 200)
+      val absent = get("/v1/files/report.json", Some("theme=dark"))
+      assertEquals((absent.status, kinds(absent)), (400, Seq("missing_parameter")))
+      val wrong  = get("/v1/files/report.json", Some("tenant=acme"))
+      assertEquals((wrong.status, kinds(wrong)), (400, Seq("invalid_parameter")))
+      assertEquals(backend.calls.get(), 1L)
     } finally {
       Gateway.deleteRoute(route); backend.stop()
       Gateway.delete(s"/apis/waf.extensions.cloud-apim.com/v1/api-contracts/$id")
