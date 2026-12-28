@@ -1,9 +1,12 @@
 package com.cloud.apim.otoroshi.extensions.waf.it
 
-import otoroshi.next.models.{NgPluginInstance, NgPluginInstanceConfig}
+import com.cloud.apim.otoroshi.extensions.waf.analytics.{PostureReport, RouteGovernance, RoutePosture}
+import otoroshi.env.Env
+import otoroshi.next.models.{NgPluginInstance, NgPluginInstanceConfig, NgPlugins, NgRoute}
 import otoroshi.next.plugins.api.NgPluginHelper
+import otoroshi_plugins.com.cloud.apim.otoroshi.extensions.waf.CloudApimWafExtension
 import otoroshi_plugins.com.cloud.apim.otoroshi.extensions.waf.plugins.*
-import play.api.libs.json.Json
+import play.api.libs.json.{JsObject, Json}
 
 /**
  * OPS-1's posture view, through a real gateway.
@@ -120,6 +123,106 @@ class PostureIT extends munit.FunSuite {
       assertEquals((entry \ "policy_dry_run").as[Boolean], true)
       assertEquals((entry \ "enforcing").as[Boolean], false)
     } finally { Gateway.deleteRoute(route); backend.stop() }
+  }
+
+  // the guards are read off a route that is not in the router: nothing here needs a call
+  private def of(slots: Seq[NgPluginInstance], preset: Option[JsObject] = None): RoutePosture = {
+    given env: Env = Gateway.instance.env
+    PostureReport.of(NgRoute.fake.copy(plugins = NgPlugins(slots)), RouteGovernance(workspaceId = preset.map(_ => "rule"), preset = preset))
+  }
+
+  private def slot(plugin: String, config: JsObject) = NgPluginInstance(plugin, config = NgPluginInstanceConfig(config))
+
+  private def contract(spec: String): String = {
+    val id  = s"api-contract_${java.util.UUID.randomUUID().toString.take(8)}"
+    val res = Gateway.post("/apis/waf.extensions.cloud-apim.com/v1/api-contracts", Json.obj("id" -> id, "name" -> "posture", "spec" -> spec))
+    assert(res.status < 300, res.body)
+    Gateway.await(Gateway.instance.env.adminExtensions.extension[CloudApimWafExtension].get.security.syncStates())
+    id
+  }
+
+  private def deleteContract(id: String): Unit = { Gateway.delete(s"/apis/waf.extensions.cloud-apim.com/v1/api-contracts/$id"); () }
+
+  private val spec =
+    """openapi: 3.0.3
+      |info: { title: posture, version: "1" }
+      |paths:
+      |  /: { get: { responses: { "200": { description: ok } } } }
+      |""".stripMargin
+
+  test("a route with any plugin of the suite is covered, whether it comes from a slot, a preset or the table") {
+    val ref      = wafConfig(block = false)
+    val api      = contract(spec)
+    val settings = Json.obj("waf_config" -> ref, "api_contract_id" -> api)
+    val preset   = new CloudApimSecuritySuitePreset()
+    try {
+      Thread.sleep(1500L)
+      // read off the preset, so that a plugin added to the suite is checked here without being named
+      PresetSuite.switches.foreach { switch =>
+        val config = PresetSuite.only(Seq(switch), settings)
+        preset.instances(config).foreach { guard =>
+          val json = config.json.as[JsObject]
+          assert(of(Seq(guard)).covered, s"a slot of ${guard.plugin} is not seen")
+          assert(of(Seq(slot(NgPluginHelper.pluginId[CloudApimSecuritySuitePreset], json))).covered, s"$switch is not seen in a preset")
+          assert(of(Seq.empty, Some(json)).covered, s"$switch is not seen in the table")
+        }
+      }
+      assertEquals(of(Seq.empty, Some(PresetSuite.only(Seq.empty, settings).json.as[JsObject])).covered, false, "a preset with nothing on")
+    } finally { Gateway.deleteWafConfig(ref); deleteContract(api) }
+  }
+
+  test("each guard says whether it acts, scores or only watches, and counts as enforcing when it acts") {
+    val api     = contract(spec)
+    val broken  = contract("not a contract")
+    val logOnly = JsObject(com.cloud.apim.otoroshi.extensions.waf.dlp.Detectors.all.map(d => d.id -> Json.toJson("log")))
+    val off     = JsObject(com.cloud.apim.otoroshi.extensions.waf.dlp.Detectors.all.map(d => d.id -> Json.toJson("off")))
+    try {
+      def check(plugin: String, field: String, config: JsObject, mode: Option[String], acts: Boolean): Unit = {
+        val posture = of(Seq(slot(plugin, config)))
+        assertEquals((posture.json \ field).asOpt[String], mode, s"$field with $config")
+        assertEquals(posture.covered, mode.isDefined, s"$field with $config")
+        assertEquals(posture.enforcing, acts, s"$field with $config")
+      }
+      val uploads = NgPluginHelper.pluginId[CloudApimUploadGuard]
+      check(uploads, "uploads", Json.obj(), Some("enforce"), acts = true)
+      check(uploads, "uploads", Json.obj("mode" -> "monitor"), Some("monitor"), acts = false)
+      check(NgPluginHelper.pluginId[CloudApimLoginGuard], "login", Json.obj(), Some("score"), acts = false)
+      check(NgPluginHelper.pluginId[CloudApimTrafficGuard], "traffic", Json.obj(), Some("score"), acts = false)
+      val patterns = NgPluginHelper.pluginId[CloudApimPatternGuard]
+      check(patterns, "patterns", Json.obj(), Some("review"), acts = false)
+      check(patterns, "patterns", Json.obj("mode" -> "observe"), Some("observe"), acts = false)
+      val objects = NgPluginHelper.pluginId[CloudApimObjectGuard]
+      check(objects, "objects", Json.obj(), Some("alert"), acts = false)
+      check(objects, "objects", Json.obj("contribute" -> true), Some("score"), acts = false)
+      check(objects, "objects", Json.obj("budget" -> 10), Some("block"), acts = true)
+      check(objects, "objects", Json.obj("budget" -> 10, "budget_action" -> "log"), Some("alert"), acts = false)
+      check(objects, "objects", Json.obj("paths" -> Json.arr(Json.obj("path" -> "/orders/{id}", "budget" -> 5))), Some("block"), acts = true)
+      val contracts = NgPluginHelper.pluginId[CloudApimApiContract]
+      check(contracts, "api_contract", Json.obj("contract" -> api), Some("monitor"), acts = false)
+      check(contracts, "api_contract", Json.obj("contract" -> api, "mode" -> "enforce"), Some("enforce"), acts = true)
+      check(contracts, "api_contract", Json.obj("contract" -> "api-contract_none", "mode" -> "enforce"), None, acts = false)
+      check(contracts, "api_contract", Json.obj("contract" -> broken, "mode" -> "enforce"), None, acts = false)
+      val leakage = NgPluginHelper.pluginId[CloudApimErrorLeakageGuard]
+      check(leakage, "error_leakage", Json.obj(), Some("mask"), acts = true)
+      check(leakage, "error_leakage", Json.obj("mode" -> "monitor"), Some("monitor"), acts = false)
+      val sensitive = NgPluginHelper.pluginId[CloudApimSensitiveDataGuard]
+      check(sensitive, "sensitive_data", Json.obj(), Some("enforce"), acts = true)
+      check(sensitive, "sensitive_data", Json.obj("mode" -> "monitor"), Some("monitor"), acts = false)
+      check(sensitive, "sensitive_data", Json.obj("detectors" -> logOnly), Some("monitor"), acts = false)
+      check(sensitive, "sensitive_data", Json.obj("detectors" -> off), None, acts = false)
+    } finally { deleteContract(api); deleteContract(broken) }
+  }
+
+  test("a guard of the table is read with the settings of its rule, and one of the route comes first") {
+    val rule = PresetSuite.only(Seq("uploads", "objects"), Json.obj("uploads_mode" -> "enforce", "objects_budget" -> 100)).json.as[JsObject]
+    def modes(p: RoutePosture) = Seq("uploads", "objects").map(guard => (p.json \ guard).asOpt[String])
+    val table                  = of(Seq.empty, Some(rule))
+    assertEquals(modes(table), Seq(Some("enforce"), Some("block")))
+    assertEquals(table.enforcing, true)
+    // the table leaves the guard of the route alone
+    val own                    = of(Seq(slot(NgPluginHelper.pluginId[CloudApimUploadGuard], Json.obj("mode" -> "monitor"))), Some(rule))
+    assertEquals(modes(own), Seq(Some("monitor"), Some("block")))
+    assertEquals(own.source, "workspace")
   }
 
   test("the summary counts what the page leads with") {

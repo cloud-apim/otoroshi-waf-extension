@@ -58,6 +58,21 @@ It walks every route in the router and reports what is actually attached to it:
 | docs | `observing` | crs · monitor | — | on | — | dry run |
 | legacy-soap | `unprotected` | — | — | — | — | — |
 
+The table goes on with a column for each of the other guards, that says what the guard does by itself:
+
+| Column | Acts | Adds to the score | Only watches |
+|---|---|---|---|
+| **Patterns** | — | `review`, `autonomous` | `observe` |
+| **Traffic**, **Login** | — | `score` | — |
+| **Contract**, **Uploads** | `enforce` | — | `monitor` |
+| **Objects** | `block`: past its budget, a consumer is refused | `score` | `alert` |
+| **Leakage** | `mask` | — | `monitor` |
+| **Data** | `enforce` | — | `monitor`, or when no detector masks or blocks |
+
+A guard that adds to the score stops nothing on its own: the threat response does, in the **Fabric**
+column. A contract that is missing, disabled or that does not compile checks nothing, so it is not
+shown.
+
 It is the same sortable, searchable table as every other list in the backoffice, and the default
 order puts the gaps first — `unprotected` sorts before `observing` before `enforcing`. A summary
 strip above it leads with the count, because nobody goes looking for a route they forgot to
@@ -68,9 +83,9 @@ Two distinctions it is careful about:
 - **Covered is not enforcing.** A route can have the whole suite attached and stop nothing — a WAF
   in monitoring mode behind a threat policy in dry run. Both are counted separately, because
   "protected" that means "configured" is how a rollout stalls for six months without anyone noticing.
-- **A preset counts as what it expands to.** The preset is one plugin slot that becomes five at
-  request time; the page reads its flags rather than running the expansion, so it reports coverage
-  with no request in flight. A section left off is not claimed.
+- **A preset counts as what it expands to.** The preset is one plugin slot that becomes five or more
+  at request time; the page reads its settings, so it reports coverage with no request in flight. A
+  section left off is not claimed.
 
 It reads live state and touches no analytics at all — it works before a single event has been
 emitted.

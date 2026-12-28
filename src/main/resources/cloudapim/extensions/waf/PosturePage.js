@@ -6,6 +6,23 @@ function postureDash() {
   return React.createElement('span', { className: 'suite-meta' }, '—');
 }
 
+// what a guard does by itself: refuse or rewrite, or add to the score the fabric acts on. Anything else only reports
+const postureActs = ['enforce', 'block', 'mask'];
+const postureScores = ['score', 'review', 'autonomous'];
+
+function postureGuard(title, field) {
+  return {
+    title: title,
+    filterId: field,
+    content: (item) => item[field] || '',
+    cell: (v) =>
+      v
+        ? postureBadge(v, postureActs.includes(v) ? 'success' : postureScores.includes(v) ? 'info' : 'warning')
+        : postureDash(),
+    style: { width: 100, textAlign: 'center' },
+  };
+}
+
 class SecurityPosturePage extends Component {
   state = { summary: null, error: null };
 
@@ -57,6 +74,14 @@ class SecurityPosturePage extends Component {
       cell: (v) => (v ? postureBadge(v, v === 'armed' ? 'success' : 'warning') : postureDash()),
       style: { width: 110, textAlign: 'center' },
     },
+    postureGuard('Patterns', 'patterns'),
+    postureGuard('Traffic', 'traffic'),
+    postureGuard('Contract', 'api_contract'),
+    postureGuard('Uploads', 'uploads'),
+    postureGuard('Login', 'login'),
+    postureGuard('Objects', 'objects'),
+    postureGuard('Leakage', 'error_leakage'),
+    postureGuard('Data', 'sensitive_data'),
     {
       title: 'Fabric',
       filterId: 'fabric',
