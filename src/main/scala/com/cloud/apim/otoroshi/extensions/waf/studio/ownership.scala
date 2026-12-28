@@ -24,7 +24,8 @@ object StudioKind {
     StudioKind("challenge-providers"),
     StudioKind("bot-policies", Some("bot_policy")),
     StudioKind("malware-scanners", Some("uploads_scanner")),
-    StudioKind("api-contracts", Some("api_contract_id"))
+    StudioKind("api-contracts", Some("api_contract_id")),
+    StudioKind("threat-advisors", Some("patterns_advisor"))
   )
 
   /** What no preset reaches: the gateway's, and its administrators'. */

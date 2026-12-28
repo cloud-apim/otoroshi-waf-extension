@@ -3,6 +3,7 @@ package com.cloud.apim.otoroshi.extensions.waf.security
 import com.cloud.apim.otoroshi.extensions.waf.challenge.ChallengeService
 import com.cloud.apim.otoroshi.extensions.waf.bots.{BotVerificationSettings, BotVerifier}
 import com.cloud.apim.otoroshi.extensions.waf.entities.*
+import com.cloud.apim.otoroshi.extensions.waf.patterns.*
 import com.cloud.apim.otoroshi.extensions.waf.reputation.WafDetectionRelay
 import org.apache.pekko.actor.Cancellable
 import org.apache.pekko.stream.Materializer
@@ -11,7 +12,7 @@ import org.apache.pekko.util.ByteString
 import org.joda.time.DateTime
 import otoroshi.env.Env
 import otoroshi.events.AuditEvent
-import otoroshi.models.{BackOfficeUser, EntityLocationSupport}
+import otoroshi.models.{BackOfficeUser, EntityLocation, EntityLocationSupport}
 import otoroshi.next.extensions.*
 import otoroshi.security.IdGenerator
 import otoroshi.utils.cache.types.UnboundedTrieMap
@@ -77,6 +78,8 @@ class SecurityDatastores(env: Env, extensionId: AdminExtensionId) {
     new KvMalwareScannerDatastore(extensionId, env.datastores.redis, env)
   val apiContractDatastore: ApiContractDatastore =
     new KvApiContractDatastore(extensionId, env.datastores.redis, env)
+  val threatAdvisorDatastore: ThreatAdvisorDatastore =
+    new KvThreatAdvisorDatastore(extensionId, env.datastores.redis, env)
 }
 
 class SecurityState {
@@ -87,6 +90,13 @@ class SecurityState {
   private val _alerts     = new UnboundedTrieMap[String, AlertRule]()
   private val _scanners   = new UnboundedTrieMap[String, MalwareScanner]()
   private val _contracts  = new UnboundedTrieMap[String, ApiContract]()
+  private val _advisors   = new UnboundedTrieMap[String, ThreatAdvisor]()
+
+  def threatAdvisor(id: String): Option[ThreatAdvisor] = _advisors.get(id)
+  def allThreatAdvisors(): Seq[ThreatAdvisor]         = _advisors.values.toSeq
+  def updateThreatAdvisors(values: Seq[ThreatAdvisor]): Unit = {
+    _advisors.addAll(values.map(v => (v.id, v))).remAll(_advisors.keySet.toSeq.diff(values.map(_.id)))
+  }
 
   def apiContract(id: String): Option[ApiContract] = _contracts.get(id)
   def allApiContracts(): Seq[ApiContract]         = _contracts.values.toSeq
@@ -325,6 +335,56 @@ class SecurityModule(env: Env, extensionId: AdminExtensionId, configuration: Con
         .recover { case _ => None }
     )
 
+  /** OPS-8: the models asked for an opinion on a detected attack. */
+  val advising: PatternAdvising = new PatternAdvisors(env)
+
+  /** BEH-7, BEH-8: what each route's requests have in common, the attacks seen in it, and the rules against them. */
+  val patterns: PatternEngine = {
+    val window = configuration.getOptional[Long]("security.patterns.window-seconds").getOrElse(600L).max(10L) * 1000L
+    new PatternEngine(
+      prefix = s"$keyPrefix:patterns",
+      nodeId = nodeId,
+      store = sharedState,
+      settings = EngineSettings(
+        windowMillis = window,
+        historyDays = configuration.getOptional[Int]("security.patterns.history-days").getOrElse(8).max(1),
+        maxHistoryKeys = configuration.getOptional[Int]("security.patterns.max-history-keys").getOrElse(500).max(50),
+        limits = CollectorLimits(
+          maxKeysPerRoute = configuration.getOptional[Int]("security.patterns.max-keys-per-route").getOrElse(2000).max(100),
+          maxPublishedKeys = configuration.getOptional[Int]("security.patterns.max-published-keys").getOrElse(300).max(50)
+        )
+      ),
+      advisors = id => states.threatAdvisor(id),
+      advising = advising,
+      onDetected = detected,
+      logger = logger
+    )
+  }
+
+  /** A detection has no caller of its own, so it is an event and an alert, and opens no incident. */
+  private def detected(view: PatternView): Unit = {
+    val d      = view.detection
+    val active = view.decision.state == PatternDecision.Active
+    CloudApimSecurityEvent(
+      category = "patterns",
+      action = if (active) "rule" else "log",
+      outcome = "observed",
+      severity = severityOf(d.score),
+      identity = ClientIdentity(ip = ""),
+      score = d.score,
+      tags = Seq("patterns:detected", s"patterns:${view.decision.state}"),
+      signals = JsArray(d.reasons.map(_.json)),
+      routeId = d.routeId.some,
+      routeName = d.routeName.some,
+      node = nodeId,
+      incidentId = None,
+      incidentCount = 0,
+      message = s"attack pattern: ${d.label}",
+      extra = Json.obj("pattern" -> view.json(System.currentTimeMillis()))
+    ).toAnalytics()(using env)
+    alerts.pattern(view)
+  }
+
   private val botSettings = BotVerificationSettings(
     enabled = configuration.getOptional[Boolean]("security.bots.verify").getOrElse(true),
     positiveTtl = configuration.getOptional[Long]("security.bots.positive-ttl-seconds").getOrElse(21600L).seconds,
@@ -444,9 +504,11 @@ class SecurityModule(env: Env, extensionId: AdminExtensionId, configuration: Con
       alertRules <- datastores.alertRuleDatastore.findAllAndFillSecrets()
       scanners   <- datastores.malwareScannerDatastore.findAllAndFillSecrets()
       contracts  <- datastores.apiContractDatastore.findAllAndFillSecrets()
+      advisors   <- datastores.threatAdvisorDatastore.findAllAndFillSecrets()
     } yield {
       states.updateAlertRules(alertRules)
       states.updateMalwareScanners(scanners)
+      states.updateThreatAdvisors(advisors)
       states.updateApiContracts(contracts)
       apiContracts.warm(contracts)
       states.updateThreatPolicies(policies)
@@ -464,7 +526,8 @@ class SecurityModule(env: Env, extensionId: AdminExtensionId, configuration: Con
     AdminExtensionEntity(HoneypotPolicy.resource(env, datastores, states)),
     AdminExtensionEntity(AlertRule.resource(env, datastores, states)),
     AdminExtensionEntity(MalwareScanner.resource(env, datastores, states)),
-    AdminExtensionEntity(ApiContract.resource(env, datastores, states))
+    AdminExtensionEntity(ApiContract.resource(env, datastores, states)),
+    AdminExtensionEntity(ThreatAdvisor.resource(env, datastores, states))
   )
 
   private def tick(): Unit = {
@@ -475,6 +538,7 @@ class SecurityModule(env: Env, extensionId: AdminExtensionId, configuration: Con
       // a key nobody sent anything on for an hour has nothing left worth learning
       traffic.sweep(System.currentTimeMillis(), 3600L * 1000L)
       objects.sweep(System.currentTimeMillis(), 3600L * 1000L)
+      patterns.tick()
       // publishing after evicting, so a node never shares what it has already dropped
       board.publish()
       ticks += 1
@@ -672,6 +736,39 @@ class SecurityModule(env: Env, extensionId: AdminExtensionId, configuration: Con
     ),
     AdminExtensionBackofficeAuthRoute(
       method = "GET",
+      path = s"$basePath/_patterns",
+      wantsBody = false,
+      handle = (_, _, _, _) =>
+        patterns.jsonOf(patterns.all).map { all =>
+          Results.Ok(Json.obj("patterns" -> all, "status" -> patterns.status, "warning" -> sharedStateWarning, "llm_extension" -> PatternAdvisors.available))
+        }
+    ),
+    AdminExtensionBackofficeAuthRoute(
+      method = "POST",
+      path = s"$basePath/_pattern_decide",
+      wantsBody = true,
+      handle = (_, _, user, body) => withJsonBody(body)(handlePatternDecide(user, _))
+    ),
+    AdminExtensionBackofficeAuthRoute(
+      method = "POST",
+      path = s"$basePath/_pattern_ask",
+      wantsBody = true,
+      handle = (_, _, _, body) => withJsonBody(body)(handlePatternAsk)
+    ),
+    AdminExtensionBackofficeAuthRoute(
+      method = "POST",
+      path = s"$basePath/_advisor_test",
+      wantsBody = true,
+      handle = (_, _, _, body) => withJsonBody(body)(handleAdvisorTest)
+    ),
+    AdminExtensionBackofficeAuthRoute(
+      method = "GET",
+      path = s"$basePath/_advisor_targets",
+      wantsBody = false,
+      handle = (_, _, user, _) => handleAdvisorTargets(user)
+    ),
+    AdminExtensionBackofficeAuthRoute(
+      method = "GET",
       path = s"$basePath/_allowlist",
       wantsBody = false,
       handle = (_, _, _, _) => Results.Ok(Json.obj("entries" -> JsArray(allowlist.all.map(_.json)))).vfuture
@@ -740,6 +837,7 @@ class SecurityModule(env: Env, extensionId: AdminExtensionId, configuration: Con
     ),
     "policies"  -> JsArray(states.allThreatPolicies().map(p => Json.obj("id" -> p.id, "name" -> p.name, "dry_run" -> p.dryRun))),
     "tarpit"    -> tarpit.status,
+    "patterns"  -> patterns.status,
     "alerts"    -> Json.obj(
       "enabled" -> alertsEnabled,
       "ocsf"    -> ocsfEnabled,
@@ -1000,6 +1098,92 @@ class SecurityModule(env: Env, extensionId: AdminExtensionId, configuration: Con
           Results.Ok(Json.obj("done" -> true, "workflow" -> entry.json))
         }
     }
+  }
+
+  /** Approves, extends, stops or dismisses a detected attack pattern, for the backoffice and the studio alike. */
+  def decidePattern(user: Option[BackOfficeUser], id: String, body: JsValue, detail: JsObject = Json.obj()): Future[Either[String, PatternView]] = {
+    val action = (body \ "action").asOpt[String].map(_.trim.toLowerCase).getOrElse("")
+    val ttl    = (body \ "duration_seconds").asOpt[Long].filter(_ > 0L)
+    val note   = (body \ "note").asOpt[String].map(_.trim.take(500)).filter(_.nonEmpty)
+    patterns.decide(id, action, operatorOf(user), ttl, note).map { outcome =>
+      outcome.foreach { view =>
+        audit(
+          user,
+          s"pattern-$action",
+          None,
+          Json.obj(
+            "pattern_id" -> view.id,
+            "route_id"   -> view.detection.routeId,
+            "pattern"    -> view.detection.pattern.json,
+            "rule"       -> view.detection.rule.map(_.pattern.json),
+            "until"      -> view.decision.until,
+            "note"       -> note
+          ) ++ detail
+        )
+      }
+      outcome
+    }
+  }
+
+  private def patternResult(outcome: Either[String, PatternView]): Result = outcome match {
+    case Left(error) => Results.Ok(Json.obj("done" -> false, "error" -> error))
+    case Right(view) => Results.Ok(Json.obj("done" -> true, "pattern" -> view.json(System.currentTimeMillis())))
+  }
+
+  private def handlePatternDecide(user: Option[BackOfficeUser], body: JsValue): Future[Result] =
+    (body \ "id").asOpt[String] match {
+      case None     => Results.Ok(Json.obj("done" -> false, "error" -> "no pattern id")).vfuture
+      case Some(id) => decidePattern(user, id, body).map(patternResult)
+    }
+
+  private def handlePatternAsk(body: JsValue): Future[Result] =
+    (body \ "id").asOpt[String] match {
+      case None     => Results.Ok(Json.obj("done" -> false, "error" -> "no pattern id")).vfuture
+      case Some(id) => patterns.ask(id, (body \ "advisor").asOpt[String].filter(_.nonEmpty)).map(patternResult)
+    }
+
+  /**
+   * Asks an advisor about an attack made up for the occasion, the advisor as it is being edited or a
+   * saved one. A model that answers and finds nothing wrong with it is wired and of no use, which the
+   * answer shows.
+   */
+  private def handleAdvisorTest(body: JsValue): Future[Result] = {
+    val advisor = (body \ "advisor").asOpt[JsObject].flatMap(json => ThreatAdvisor.format.reads(json).asOpt)
+      .orElse((body \ "id").asOpt[String].flatMap(states.threatAdvisor))
+    advisor match {
+      case None    => Results.Ok(Json.obj("done" -> false, "error" -> "no advisor to test")).vfuture
+      case Some(a) =>
+        advising.ask(a, PatternSamples.scan(System.currentTimeMillis())).map { advice =>
+          Results.Ok(Json.obj("done" -> (advice.error.isEmpty && advice.confirmed), "advice" -> advice.json, "error" -> advice.error))
+        }
+    }
+  }
+
+  /**
+   * The decision models and the LLM providers of the LLM extension an advisor can name, as far as this
+   * user may see them, read through Otoroshi's own registry of resources: nothing when it is not there.
+   */
+  private def handleAdvisorTargets(user: Option[BackOfficeUser]): Future[Result] = {
+    given Env = env
+    def named(plural: String): Future[JsArray] =
+      env.allResources.resources.find(r => r.group == "ai-gateway.extensions.cloud-apim.com" && r.pluralName == plural) match {
+        case None    => JsArray().vfuture
+        case Some(r) =>
+          r.access.findAll(r.version.name).map { all =>
+            JsArray(
+              all
+                .filter { e =>
+                  val location = EntityLocation.readFromKey(e)
+                  user.exists(_.rights.canReadTeams(location.tenant, location.teams))
+                }
+                .map(e => Json.obj("id" -> (e \ "id").asOpt[String], "name" -> (e \ "name").asOpt[String]))
+            )
+          }
+      }
+    for {
+      models    <- named("decision-models")
+      providers <- named("providers")
+    } yield Results.Ok(Json.obj("available" -> PatternAdvisors.available, "decision_models" -> models, "providers" -> providers))
   }
 
   // reading a score is open to the backoffice, forgetting one changes what every route decides

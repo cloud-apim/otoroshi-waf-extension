@@ -92,11 +92,12 @@ Some attacks leave nothing a rule engine can see: credential stuffing is well-fo
 wrong password, and a scraper reading the whole catalogue never sends a malformed request.
 **Fail2ban** counts failed responses per caller and bans the repeat offenders cluster-wide; the
 **login guard** sees credential stuffing, password spraying and likely account takeovers; the
-**traffic guard** learns each route's usual traffic and scores a surge away from it; the **object
-guard** sees enumeration and walks through identifiers per consumer, and budgets the distinct
+**traffic guard** learns each route's usual traffic and scores a surge away from it; the **pattern
+guard** sees an attack spread over many addresses by what its requests share, and holds it with a
+temporary rule replayed on the past week first; the **object guard** sees enumeration and walks through identifiers per consumer, and budgets the distinct
 objects each one reads.
 
-→ [Fail2ban](./fabric/fail2ban.mdx) · [Login guard](./bots/login.mdx) · [Traffic guard](./fabric/traffic.mdx) · [Object guard](./api/objects.mdx)
+→ [Fail2ban](./fabric/fail2ban.mdx) · [Login guard](./bots/login.mdx) · [Traffic guard](./fabric/traffic.mdx) · [Pattern guard](./fabric/patterns.mdx) · [Object guard](./api/objects.mdx)
 
   </div>
 </div>
@@ -135,7 +136,7 @@ mentions, and which credential each endpoint actually checks.
 | Stage | What runs | Cost |
 |---|---|---|
 | Before routing | Honeypots and the global validators — covers traffic matching no route at all | A path lookup |
-| Access validation | Standing bans, bot verification, IP reputation, fail2ban's own bans, the traffic guard | Node-local map reads and a binary search over merged ranges |
+| Access validation | Standing bans, bot verification, IP reputation, fail2ban's own bans, the pattern and traffic guards | Node-local map reads and a binary search over merged ranges |
 | Request | The API contract, SecLang phases 1, 2 and 5 — URI, headers, cookies, args, body — the upload, login and object guards, then the threat response acts on the score | Proportional to the ruleset and the body size |
 | Response | SecLang phases 3, 4 and 5; failed statuses and logins counted; the error leakage and sensitive data guards | Only what is switched on |
 
@@ -146,13 +147,13 @@ of a map lookup, without the rule engine ever seeing the request.
 
 | | |
 |---|---|
-| **Entities** | Fourteen: `WafConfig`, `WafRuleset`, `ThreatPolicy`, `ThreatFeed`, `AsnDatabase`, `GeoDatabase`, `CrowdSecBouncer`, `BotPolicy`, `ChallengeProvider`, `HoneypotPolicy`, `AlertRule`, `MalwareScanner`, `RuleFeed`, `ApiContract` — full CRUD, admin API, import/export, Kubernetes CRDs |
-| **Route plugins** | WAF · IP reputation · Threat gate · Threat response · Bot guard · Fail2ban · Traffic guard · API contract · Upload guard · Login guard · Object guard · Error leakage guard · Sensitive data guard · [the preset](./fabric/preset.mdx) that lays them down in the right order, and a [global preset](./fabric/global-preset.mdx) that lays it over a fleet |
+| **Entities** | Fifteen: `WafConfig`, `WafRuleset`, `ThreatPolicy`, `ThreatFeed`, `AsnDatabase`, `GeoDatabase`, `CrowdSecBouncer`, `BotPolicy`, `ChallengeProvider`, `HoneypotPolicy`, `AlertRule`, `MalwareScanner`, `RuleFeed`, `ApiContract`, `ThreatAdvisor` — full CRUD, admin API, import/export, Kubernetes CRDs |
+| **Route plugins** | WAF · IP reputation · Threat gate · Threat response · Bot guard · Pattern guard · Fail2ban · Traffic guard · API contract · Upload guard · Login guard · Object guard · Error leakage guard · Sensitive data guard · [the preset](./fabric/preset.mdx) that lays them down in the right order, and a [global preset](./fabric/global-preset.mdx) that lays it over a fleet |
 | **Global plugins** | Three incoming-request validators — honeypot, WAF and IP reputation — evaluated before routing ([see the note](./reference/plugins.mdx#global-plugins-are-not-route-plugins)) |
 | **Threat Studio** | [One console](./studio.mdx) organised by workspace: what each set of routes runs, what it is armed to do, its traffic, its incidents and its APIs |
 | **Admin UI** | One *Threat Protection* section, opening on an overview that says what to do next on this install: every entity above, and a *Bans & incidents* console with evidence, an allowlist and an incident state a team can work |
 | **Analytics** | Nine event types, routable through any Otoroshi data exporter — including one normalised ECS-shaped `CloudApimSecurityEvent`, and its [OCSF](./fabric/alerting.mdx) form for a SIEM |
-| **Alerting** | [Alert rules](./fabric/alerting.mdx): one message per attacker, ban or burst to Slack, Teams, PagerDuty or a webhook |
+| **Alerting** | [Alert rules](./fabric/alerting.mdx): one message per attacker, ban, burst or attack pattern to Slack, Teams, PagerDuty or a webhook |
 | **Rule feeds** | [Signed rule packs](./waf/feeds.mdx), checked by the local engine before they are installed |
 | **Console** | A [route posture view](./console.mdx) that needs nothing, plus thirty-five analytics queries and a seeded dashboard when the user-analytics exporter is configured |
 | **Tuning** | A [false-positive assistant](./waf/assistant.mdx) that turns an observed match into an exclusion, having run it against your configuration first, and a [learning mode](./waf/learning.mdx) that measures a window and says what arming would cost |

@@ -49,6 +49,14 @@ final case class CloudApimSecuritySuitePresetConfig(
     apiContract: Boolean = false,
     apiContractId: Option[String] = None,
     apiContractMode: String = "monitor",
+    // BEH-7, BEH-8: off by default, and proposing once on. It learns a day of traffic before it says anything
+    patterns: Boolean = false,
+    patternsMode: String = "review",
+    patternsSensitivity: String = "medium",
+    // BOT-6: only a front in the gateway's control may be named here, a client can send any header
+    patternsFingerprintHeader: Option[String] = None,
+    // OPS-8: a decision model or an LLM asked for its opinion on what is detected
+    patternsAdvisor: Option[String] = None,
     include: Seq[String] = Seq.empty,
     exclude: Seq[String] = Seq.empty
 ) extends NgPluginConfig {
@@ -96,6 +104,11 @@ object CloudApimSecuritySuitePresetConfig {
       "api_contract"    -> o.apiContract,
       "api_contract_id" -> o.apiContractId,
       "api_contract_mode" -> o.apiContractMode,
+      "patterns"        -> o.patterns,
+      "patterns_mode"   -> o.patternsMode,
+      "patterns_sensitivity" -> o.patternsSensitivity,
+      "patterns_fingerprint_header" -> o.patternsFingerprintHeader,
+      "patterns_advisor" -> o.patternsAdvisor,
       "include"         -> o.include,
       "exclude"         -> o.exclude
     )
@@ -134,6 +147,11 @@ object CloudApimSecuritySuitePresetConfig {
         apiContract = json.select("api_contract").asOpt[Boolean].getOrElse(false),
         apiContractId = json.select("api_contract_id").asOpt[String].map(_.trim).filter(_.nonEmpty),
         apiContractMode = json.select("api_contract_mode").asOpt[String].map(_.trim.toLowerCase).filter(Set("monitor", "enforce")).getOrElse("monitor"),
+        patterns = json.select("patterns").asOpt[Boolean].getOrElse(false),
+        patternsMode = CloudApimPatternGuardConfig.modeOf(json.select("patterns_mode").asOpt[String]),
+        patternsSensitivity = CloudApimPatternGuardConfig.sensitivityOf(json.select("patterns_sensitivity").asOpt[String]),
+        patternsFingerprintHeader = refOf(json, "patterns_fingerprint_header"),
+        patternsAdvisor = refOf(json, "patterns_advisor"),
         include = json.select("include").asOpt[Seq[String]].getOrElse(Seq.empty).filter(_.trim.nonEmpty),
         exclude = json.select("exclude").asOpt[Seq[String]].getOrElse(Seq.empty).filter(_.trim.nonEmpty)
       )
@@ -176,6 +194,11 @@ object CloudApimSecuritySuitePresetConfig {
     "api_contract",
     "api_contract_id",
     "api_contract_mode",
+    "patterns",
+    "patterns_mode",
+    "patterns_sensitivity",
+    "patterns_fingerprint_header",
+    "patterns_advisor",
     "include",
     "exclude"
   )
@@ -406,6 +429,17 @@ object CloudApimSecuritySuitePresetConfig {
         "options" -> Json.arr(Json.obj("label" -> "Monitor", "value" -> "monitor"), Json.obj("label" -> "Enforce", "value" -> "enforce"))
       )
     ),
+    "patterns"        -> Json.obj(
+      "type"  -> "bool",
+      "label" -> "Pattern guard",
+      "props" -> Json.obj(
+        "help" -> "Detect an attack spread over many addresses by what its requests have in common, and propose a temporary rule against it"
+      )
+    ),
+    "patterns_mode"   -> (CloudApimPatternGuardConfig.configSchema("mode").as[JsObject] ++ Json.obj("label" -> "Pattern guard mode")),
+    "patterns_sensitivity" -> (CloudApimPatternGuardConfig.configSchema("sensitivity").as[JsObject] ++ Json.obj("label" -> "Pattern sensitivity")),
+    "patterns_fingerprint_header" -> CloudApimPatternGuardConfig.configSchema("fingerprint_header"),
+    "patterns_advisor" -> CloudApimPatternGuardConfig.configSchema("advisor"),
     "include"         -> Json.obj(
       "type"  -> "array",
       "label" -> "Apply on paths",
@@ -449,7 +483,7 @@ class CloudApimSecuritySuitePreset extends NgPresetPlugin {
   override def core: Boolean                               = true
   override def name: String                                = "Cloud APIM Threat Protection - Preset"
   override def description: Option[String]                 =
-    "Expands into the whole detection fabric — threat gate, bot guard, IP reputation, traffic guard, API contract, WAF, upload guard, login guard, object guard, threat response, error leakage guard and sensitive data guard — in the right order".some
+    "Expands into the whole detection fabric — threat gate, bot guard, pattern guard, IP reputation, traffic guard, API contract, WAF, upload guard, login guard, object guard, threat response, error leakage guard and sensitive data guard — in the right order".some
   override def defaultConfigObject: Option[NgPluginConfig] = CloudApimSecuritySuitePresetConfig.default.some
 
   override def noJsForm: Boolean              = true
@@ -493,6 +527,22 @@ class CloudApimSecuritySuitePreset extends NgPresetPlugin {
         NgPluginHelper.pluginId[CloudApimBotGuard],
         CloudApimBotConfig(policy = config.botPolicy).json.asObject,
         PluginIndex(validateAccess = 2.0.some),
+        config
+      )
+    }
+
+    // after the bot guard, which tells it who is a verified bot, and before what may refuse the request:
+    // a refused one is counted too. On the way back it only reads the status, whoever rewrites the body
+    val patterns = Option.when(config.patterns) {
+      slot(
+        NgPluginHelper.pluginId[CloudApimPatternGuard],
+        CloudApimPatternGuardConfig(
+          mode = config.patternsMode,
+          sensitivity = config.patternsSensitivity,
+          fingerprintHeader = config.patternsFingerprintHeader,
+          advisor = config.patternsAdvisor
+        ).json.asObject,
+        PluginIndex(validateAccess = 2.5.some, transformResponse = 5.0.some),
         config
       )
     }
@@ -619,6 +669,6 @@ class CloudApimSecuritySuitePreset extends NgPresetPlugin {
       )
     }
 
-    Seq(gate, bots, reputation, fail2ban, traffic, contract, waf, uploads, login, objects, response, leakage, sensitive).flatten
+    Seq(gate, bots, patterns, reputation, fail2ban, traffic, contract, waf, uploads, login, objects, response, leakage, sensitive).flatten
   }
 }

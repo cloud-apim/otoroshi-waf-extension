@@ -20,6 +20,7 @@ export const SECRET_FIELDS_BY_KIND = {
   'geo-databases': ['password', 'headers.*', 'url?'],
   'threat-feeds': ['headers.*', 'url?'],
   'rule-feeds': ['headers.*', 'url?'],
+  'threat-advisors': ['token', 'url?'],
   // a honeytoken that leaked is worth nothing
   'honeypot-policies': ['canaries.[].value'],
 };

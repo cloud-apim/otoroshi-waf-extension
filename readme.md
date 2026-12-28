@@ -44,12 +44,13 @@ This extension is built on top of the following open-source Cloud APIM libraries
 - **Distributed fail2ban**: Repeated failed responses ban the caller across the whole cluster — Otoroshi's own plugin keeps its counters and bans node-local, so its threshold means N times what you configured on N nodes
 - **Correlated incidents**: Normalised ECS-shaped events grouped into one incident rather than nine thousand alerts
 - **One preset plugin**: Lays the whole chain down on a route in the one order that makes it work, with each section switchable — and a global preset lays it over a whole fleet from a table of route selectors
-- **Alerting**: One message per attacker, ban or burst to Slack, Teams, PagerDuty or a webhook, and OCSF findings for a SIEM
+- **Alerting**: One message per attacker, ban, burst or attack pattern to Slack, Teams, PagerDuty or a webhook, and OCSF findings for a SIEM
 
 ### Behaviour and abuse
 
 - **Login guard**: Credential stuffing, password spraying and likely account takeovers scored on the login endpoints — an account is never locked out, at worst its owner is challenged
 - **Traffic guard**: Learns each route's, source's, api key's and network's usual traffic, and scores a surge away from it; escalation and de-escalation are the same mechanism
+- **Pattern guard**: Sees an attack spread over many addresses by what its requests have in common, and holds it with a temporary rule replayed on the past week first — proposed to a person, or put in force by itself — with an optional second opinion from a decision model or an LLM
 - **Object guard**: Enumeration and walks through object identifiers seen per consumer — the BOLA pattern no single request shows — and a cluster-wide budget of distinct objects each consumer may read
 
 ### Response protection
@@ -207,6 +208,7 @@ All under the **Threat Protection** category in the route designer.
 | Threat gate | `NgAccessValidator` | Refuses callers already banned, before any inspection |
 | Bot guard | `NgAccessValidator` | Identifies crawlers and verifies the ones that publish a method |
 | IP reputation | `NgAccessValidator` | Scores against feeds, CrowdSec and ASN |
+| Pattern guard | `NgAccessValidator` + `NgRequestTransformer` | Counts requests by what they have in common, scores those a temporary rule matches |
 | Fail2ban | `NgAccessValidator` + `NgRequestTransformer` | Counts failed responses, bans cluster-wide |
 | Traffic guard | `NgAccessValidator` | Scores a surge away from the learned traffic |
 | API contract | `NgRequestTransformer` | Checks the request against the route's OpenAPI contract; the response too, when asked |
@@ -275,7 +277,7 @@ The operator actions — bans, tuning, learning — each have an audit event too
 
 ## Distributed state
 
-Bans, the ledger, fail2ban and login counters, throttle quotas, object budgets and the API inventory
+Bans, the ledger, fail2ban and login counters, attack patterns and their rules, throttle quotas, object budgets and the API inventory
 are shared. On a cluster, point them at a redis so they actually are:
 
 ```hocon

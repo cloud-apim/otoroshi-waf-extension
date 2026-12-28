@@ -47,6 +47,11 @@ export const PRESET_DEFAULTS = {
   api_contract: false,
   api_contract_id: null,
   api_contract_mode: 'monitor',
+  patterns: false,
+  patterns_mode: 'review',
+  patterns_sensitivity: 'medium',
+  patterns_fingerprint_header: null,
+  patterns_advisor: null,
   include: [],
   exclude: [],
 };
@@ -59,6 +64,7 @@ export const CONTRACT_META = 'cloud-apim-api-contract';
 export const SECTIONS = [
   { key: 'gate', label: 'Threat gate', help: 'Refuse callers that are already banned, before anything else runs' },
   { key: 'bots', label: 'Bot guard', help: 'Identify crawlers and verify the ones that publish a method' },
+  { key: 'patterns', label: 'Pattern guard', help: 'Detect an attack spread over many addresses by what its requests have in common, and propose a temporary rule against it' },
   { key: 'reputation', label: 'IP reputation', help: 'Score the caller against every enabled feed, CrowdSec bouncer and ASN database' },
   { key: 'fail2ban', label: 'Fail2ban', help: 'Ban callers that keep producing failed responses — the one detector your own clients can trip' },
   { key: 'traffic', label: 'Traffic guard', help: 'Learn the usual traffic of each route, source, api key and network, and score a surge away from it' },
@@ -212,6 +218,13 @@ export function enforcementOf(ws, { policies = [], configs = [] } = {}) {
   return { armed: false, reason: 'everything here only observes' };
 }
 
+/** The tier of a policy a score reaches, if any. */
+export function tierReached(tiers, score) {
+  return (tiers || [])
+    .filter((t) => (t.min_score ?? 0) <= score)
+    .sort((a, b) => (b.min_score ?? 0) - (a.min_score ?? 0))[0];
+}
+
 /** Warnings worth showing beside a workspace, ordered by what blocks what. */
 export function lintWorkspace(ws, table) {
   const preset = { ...PRESET_DEFAULTS, ...(ws.preset || {}) };
@@ -231,6 +244,9 @@ export function lintWorkspace(ws, table) {
   }
   if (!ws.skip && !preset.response) {
     out.push({ kind: 'warning', text: 'No threat response: the score is accumulated and never acted on.' });
+  }
+  if (!ws.skip && preset.patterns && !preset.bots) {
+    out.push({ kind: 'warning', text: 'The pattern guard runs without the bot guard, so it cannot tell a verified crawler from an attack.' });
   }
   if (!ws.route_only) {
     out.push({

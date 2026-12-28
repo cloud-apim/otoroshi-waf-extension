@@ -90,7 +90,8 @@ final case class CloudApimSecurityEvent(
   def `@id`: String                          = IdGenerator.uuid
   def `@timestamp`: DateTime                 = timestamp
   def `@type`: String                        = "CloudApimSecurityEvent"
-  override def fromOrigin: Option[String]    = Some(identity.ip)
+  // an attack pattern is nobody's in particular (BEH-7): it has no address, and says so rather than an empty one
+  override def fromOrigin: Option[String]    = Some(identity.ip).filter(_.nonEmpty)
   override def fromUserAgent: Option[String] = None
 
   private val timestamp = DateTime.now()
@@ -117,7 +118,7 @@ final case class CloudApimSecurityEvent(
       "severity" -> severity
     ),
     "source"     -> Json.obj(
-      "ip"     -> identity.ip,
+      "ip"     -> Some(identity.ip).filter(_.nonEmpty),
       "apikey" -> identity.apikey,
       "user"   -> identity.user
     ),

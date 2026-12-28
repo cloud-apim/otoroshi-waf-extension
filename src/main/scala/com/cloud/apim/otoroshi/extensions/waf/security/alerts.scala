@@ -1,6 +1,7 @@
 package com.cloud.apim.otoroshi.extensions.waf.security
 
 import com.cloud.apim.otoroshi.extensions.waf.entities.AlertRule
+import com.cloud.apim.otoroshi.extensions.waf.patterns.{PatternDecision, PatternView}
 import org.joda.time.DateTime
 import otoroshi.env.Env
 import otoroshi.events.AnalyticEvent
@@ -258,6 +259,15 @@ final class AlertEngine(
       active("ban").foreach(rule => fire(rule, s"ban:${ban.ref.key}")(banAlert(rule, ban)))
     }.failed.foreach(e => logger.error("could not evaluate the alert rules", e))
 
+  /** An attack pattern was detected on a route, or is back after its rule expired (BEH-7). */
+  def pattern(view: PatternView): Unit =
+    Try {
+      val d = view.detection
+      active("pattern")
+        .filter(r => d.score >= r.minScore && r.coversRoute(Some(d.routeId), Some(d.routeName)))
+        .foreach(rule => fire(rule, s"pattern:${d.id}")(patternAlert(rule, view)))
+    }.failed.foreach(e => logger.error("could not evaluate the alert rules", e))
+
   private def burst(rule: AlertRule, category: String, routeId: Option[String], routeName: Option[String]): Unit = {
     val window = rule.burstWindowSeconds * 1000L
     val bucket = System.currentTimeMillis() / window
@@ -380,6 +390,30 @@ final class AlertEngine(
       routeName = routeName,
       facts = Seq("Route" -> on, "Decisions" -> count.toString, "Window" -> s"${rule.burstWindowSeconds}s", "Last category" -> category),
       details = Json.obj("count" -> count, "window_seconds" -> rule.burstWindowSeconds, "category" -> category)
+    )
+  }
+
+  def patternAlert(rule: AlertRule, view: PatternView): SecurityAlert = {
+    val d    = view.detection
+    val next = (d.rule, view.decision.state) match {
+      case (Some(r), PatternDecision.Active)   => s"A temporary rule on ${r.pattern.label} is in force until ${view.decision.until.map(new DateTime(_).toString).getOrElse("-")}."
+      case (Some(r), PatternDecision.Proposed) => s"A rule on ${r.pattern.label} is waiting for someone to approve it."
+      case (Some(_), _)                        => "The route only observes: nothing is refused."
+      case (None, _)                           => s"No rule is proposed: ${d.noRule.getOrElse("none passed the replay")}."
+    }
+    base(rule, "pattern", s"pattern:${d.id}").copy(
+      severity = severityOf(d.score),
+      title = s"Attack pattern on ${d.routeName}: score ${d.score}",
+      summary = (Seq(d.reasons.filter(_.points > 0).map(_.detail).mkString("; "), next) ++ d.advice.flatMap(_.explanation)).mkString(" "),
+      routeId = Some(d.routeId),
+      routeName = Some(d.routeName),
+      facts = Seq(
+        "Pattern"  -> d.label,
+        "Requests" -> d.stats.requests.toString,
+        "Sources"  -> s"about ${d.stats.sources}",
+        "State"    -> view.decision.state
+      ) ++ d.advice.flatMap(a => a.probability.map(p => "Advisor" -> f"${a.advisorName}: ${p * 100}%.0f%% an attack${a.kind.fold("")(k => s", $k")}")),
+      details = view.json(System.currentTimeMillis())
     )
   }
 

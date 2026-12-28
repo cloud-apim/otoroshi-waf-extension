@@ -1,0 +1,220 @@
+---
+sidebar_position: 10
+title: Pattern guard
+description: Seeing an attack spread over many addresses by what its requests have in common, and holding it with a temporary rule.
+---
+
+# Pattern guard
+
+A ban needs a caller, and an attack spread over a thousand addresses has none: each of them sends
+twenty requests, none of them trips a threshold, and a signature sees twenty thousand well-formed
+requests. What gives it away is what they share. They come from the same network, with the same
+client, to the same endpoint, and yesterday there were no such requests.
+
+The **Pattern guard** (`CloudApimPatternGuard`) counts each route's requests by what they have in
+common, compares every combination with the past week, and says what stands out and why. For each
+attack it builds the rule that would hold it, replays that rule on the past week to see who else it
+would have touched, and proposes it. A person puts it in force, or the guard does when you let it.
+The rule is a [signal](./overview.mdx) on the threat score, it applies to one route, and it expires
+by itself.
+
+## What is compared
+
+Five attributes of each request:
+
+| Attribute | What it is |
+|---|---|
+| `network` | The AS number of the address, when an [ASN database](../reputation/asn.mdx) is loaded |
+| `user_agent` | The `User-Agent` |
+| `tls` | The JA3 or JA4 of the client, when [something in front sends it](#the-tls-fingerprint) |
+| `method` | The method |
+| `path` | The path, with its identifiers folded: `/api/orders/{id}` |
+
+Each node counts in memory, per window of ten minutes, and shares its counts through the
+[shared state](../architecture.mdx). Once a minute one node adds them up and compares every
+combination of attributes with the same combination over the past eight days. A combination that goes
+several times above **the busiest window it ever had**, from at least `min_sources` addresses, is a
+surge. The most detailed description that still accounts for the surge is the pattern: *network
+AS14061, User-Agent python-requests/2.31, POST /login*.
+
+The verified crawlers of the [bot guard](../bots/crawlers.mdx) are never part of an attack, nor is
+anyone on the [allowlist](./bans.mdx#the-allowlist). Switch the bot guard on along with this one, or it cannot tell.
+
+## The score
+
+Each reason adds points, and is written out as a sentence. No model takes part in it.
+
+| Reason | Points | When |
+|---|---|---|
+| `surge` | 30 to 45 | How far above the busiest usual window |
+| `distributed` | 10 to 25 | How many addresses take part |
+| `errors` | 25 | Half of it or more is answered in 4xx by the backend, well above the route's usual |
+| `refused` | 20 | A third of it or more is refused by the gateway |
+| `sweep` | 15 | Hardly any url is asked twice |
+| `flood` | 15 | It is a third of the whole route or more |
+| `same_volume` | -30 | Only the client is new, and the route is no busier: a new version of an app or of a browser |
+
+`errors` and `refused` are **hostile in themselves**: usual traffic does not do that, however busy.
+A crowd asking for the same page, with nothing hostile and nothing in common between the callers, is
+never reported.
+
+| `sensitivity` | Requests in a window | Above usual | Score |
+|---|---|---|---|
+| `low` | 1000 | 8 times | 80 |
+| `medium` | 300 | 5 times | 65 |
+| `high` | 100 | 3 times | 50 |
+
+## The rule, and its replay
+
+A rule is a pattern with at least two attributes, one of them about the client, so that it can never
+be a whole path or everyone at once. Before it is proposed:
+
+- it must cover at least 80% of the attack;
+- **replayed on the past week**, it must not have touched more than `max_collateral_percent` of the
+  route's requests, 0.1% by default. What the history is unsure of counts as touched;
+- it must match no verified crawler, in the past or now.
+
+A rule that fails is not proposed, and the detection says which of the three stopped it.
+
+## What happens then
+
+| `mode` | |
+|---|---|
+| `observe` | The attack is reported. Its rule is shown, and is only put in force by hand |
+| `review` *(default)* | The rule waits for someone to put it in force |
+| `autonomous` | The rule goes in force at once when it passes the bars below, and waits for someone otherwise |
+
+Without a person, all of this is needed: a score of 80, a rule that covers 90% of the attack, a fifth
+of the tolerated collateral, and something **hostile in itself**, or a [threat advisor](#a-second-opinion)
+that calls it an attack. An advisor that doubts always sends the rule to a person, and a route never
+has more than five rules in force at once.
+
+A rule in force adds `rule_weight`, 80 by default, to the score of the requests it matches, and
+nothing else. **The [threat policy](./policies.mdx) decides what that does**: with a deny tier at 80
+or less they are refused, with a challenge tier they are challenged, and in dry run they are only
+recorded. The points of a rule are never charged to the
+[ledger](./bans.mdx): it would ban addresses for longer than the rule lasts.
+
+It ends by itself after `rule_ttl_minutes`. If the attack is still there, it is proposed again, or
+put in force again in autonomous mode. Someone can also:
+
+- **stop** it. If the attack comes back more than an hour after it was last seen, it is reported again
+  and its rule waits for someone, in every mode;
+- **extend** it, by the same duration, up to seven days at once;
+- say it is **not an attack**: the pattern goes quiet, and is learned as usual traffic.
+
+What is detected is not learned while it lasts, so an attack that goes on for days does not become
+normal.
+
+## A second opinion
+
+A **threat advisor** (`ThreatAdvisor`) is a model asked for its opinion when an attack is detected.
+The detection, the rule and the replay work without one. What it adds is the reading of someone who
+knows what a partner's nightly batch looks like: a probability, the most likely kind of attack, and
+with an LLM a few sentences for whoever is on call.
+
+| `type` | Asks |
+|---|---|
+| `decision-model` | A decision model of the [LLM extension](https://github.com/cloud-apim/otoroshi-llm-extension), by its id in `ref` |
+| `llm-provider` | A provider of the LLM extension, by its id in `ref` |
+| `decision-http` | Any endpoint that speaks the System One format, by `url`, such as `/v1/systemone` |
+| `chat-http` | Any chat completions endpoint, by `url` |
+
+When the LLM extension is installed on the same Otoroshi, the first two call it in process: no route
+to create, no key to manage, no network call to the gateway itself. Its budgets, fallbacks and audit
+apply as they do to any other call. When it is not, they answer that it is missing and the detection
+goes on.
+
+A decision model is the better fit: it is made to answer with a probability, fast and for little. An
+LLM explains itself.
+
+```json
+{
+  "name": "Threat advisor",
+  "type": "decision-model",
+  "ref": "decision-model_5b1e...",
+  "context": "A public booking API. Partners sync their catalogue from AWS every night at 2.",
+  "threshold": 0.5,
+  "timeout_millis": 20000
+}
+```
+
+`context` is worth writing: it is what the traffic does not say. The advisor confirms an attack from
+`threshold`, and doubts under it.
+
+It is asked once per attack, never on a request's time. It receives counts, the pattern, the reasons,
+the name of the route and your `context`: **never a request, a body or an address**. The pattern holds
+the `User-Agent` and the path, which the attacker wrote, and the model is told to treat them as
+evidence and to follow nothing they say. Even so, the worst a manipulated advisor can do is send a
+rule to a person or remove the need for one: it never makes a rule, and never gets one past its replay.
+
+**Test it** from the *Threat advisors* page before relying on it: it is asked about a plain
+vulnerability scan, and must call it an attack.
+
+## The TLS fingerprint
+
+The JA3 or JA4 of a client is the hardest attribute to change, and Otoroshi does not compute it. If
+your CDN or load balancer does, name the header it sends in `fingerprint_header`.
+
+:::warning Only a header the front controls
+Anyone can send a header. Unless the front **removes the one a client sends** before adding its own,
+leave this empty: an attacker would pick a new fingerprint for each request.
+:::
+
+It is only ever something requests have in common. It is not the
+[identity](./policies.mdx) of a caller, and nobody is banned by it: everyone with the same
+version of the same browser has the same one.
+
+## Where to look
+
+- In **Threat Studio**, the *Attack patterns* page of a workspace lists them, with the reasons, the
+  replay, the advisor's opinion and the buttons. Acting needs the same permission as acting on
+  incidents. *Protection* arms the guard and says what a rule would do under the current policy.
+- Each detection is a [`CloudApimSecurityEvent`](../reference/events.mdx#cloudapimsecurityevent) of
+  category `patterns`, with the action `log`, or `rule` when it went in force by itself.
+- An [alert rule](./alerting.mdx) with the trigger `pattern` tells a channel once per pattern.
+- `GET /extensions/cloud-apim/extensions/waf/security/_patterns` lists them for the whole gateway.
+
+## What it does not see
+
+- **An attack that was there while it learned.** Nothing is said during the first `learning_hours`, 24
+  by default, and what is received then is what is usual. Raise it to 168 for traffic that changes with
+  the day of the week.
+- **An attack slower than your busiest window.** The comparison is with the most that was ever usual,
+  not with the average: fewer false alarms, and a slow attack stays under it. The
+  [login guard](../bots/login.mdx) and [fail2ban](./fail2ban.mdx) are for those.
+- **One address, or a few.** That is what the [traffic guard](./traffic.mdx) and bans are for.
+- **An attack with nothing in common**: a different network, client and path for each request.
+- **What bodies contain.** That is the [WAF](../waf/configs.mdx).
+
+## Configuration
+
+```json
+{
+  "mode": "review",
+  "sensitivity": "medium",
+  "rule_ttl_minutes": 60,
+  "rule_weight": 80,
+  "advisor": null,
+  "fingerprint_header": null,
+  "learning_hours": 24,
+  "max_collateral_percent": 0.1,
+  "min_requests": 0,
+  "min_sources": 10
+}
+```
+
+`min_requests` at `0` follows the sensitivity. The window, the length of the history and its size are
+settings of the gateway, under `security.patterns` in the
+[configuration reference](../install.mdx#configuration-reference).
+
+On a route, add the plugin, or switch `patterns` on in the [preset](./preset.mdx) or a
+[global preset](./global-preset.mdx) rule, with `patterns_mode`, `patterns_sensitivity`,
+`patterns_advisor` and `patterns_fingerprint_header`. It runs right after the bot guard, which tells
+it who is verified, and before what may refuse a request, which must be counted all the same.
+
+:::note On a cluster
+The counts, the past and the rules go through the shared state: with a redis, an attack spread over
+twelve nodes is one attack, and a rule put in force on one applies on all of them within seconds.
+Without one, each node detects what it sees and applies its own rules.
+:::

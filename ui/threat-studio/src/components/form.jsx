@@ -215,7 +215,8 @@ export function FieldInput({ field, value, onChange }) {
 
 function RefField({ value, onChange, field }) {
   const entities = useEntities();
-  const options = useAsync(() => field.loader(entities), []);
+  // two fields of a form may take turns under one key, each with its own list
+  const options = useAsync(() => field.loader(entities), [field.loader]);
   return (
     <Select
       value={value ?? ''}

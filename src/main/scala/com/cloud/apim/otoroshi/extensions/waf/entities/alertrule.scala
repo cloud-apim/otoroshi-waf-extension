@@ -103,7 +103,7 @@ final case class AlertRule(
 
 object AlertRule {
 
-  val triggers: Seq[String] = Seq("incident", "ban", "burst")
+  val triggers: Seq[String] = Seq("incident", "ban", "burst", "pattern")
 
   val format: Format[AlertRule] = new Format[AlertRule] {
     override def writes(o: AlertRule): JsValue = o.location.jsonWithKey ++ Json.obj(

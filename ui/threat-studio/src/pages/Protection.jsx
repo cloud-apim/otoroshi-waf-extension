@@ -12,6 +12,7 @@ import {
   PageHeader,
   Segmented,
   Select,
+  TextInput,
   Toggle,
   useAsync,
   useConfirm,
@@ -28,6 +29,7 @@ import {
   SECTIONS,
   SENSITIVE_DETECTORS,
   setRouteContract,
+  tierReached,
 } from '../lib/workspaces';
 
 /**
@@ -88,6 +90,33 @@ function RouteContracts({ workspace, contracts, writable }) {
   );
 }
 
+// what a rule of the pattern guard adds to the score of a request it matches (CloudApimPatternGuardConfig)
+const PATTERN_RULE_WEIGHT = 80;
+
+const PATTERN_MODES = {
+  observe: 'Observe: an attack is reported, and no rule is proposed on its own.',
+  review: 'Review: an attack comes with a rule, which waits for someone to put it in force.',
+  autonomous:
+    'Autonomous: a rule goes in force at once when the attack is plain and the rule touches next to nothing of the past week. The others wait for someone.',
+};
+
+/** What the threat policy makes of a rule in force, said where the rule is allowed rather than found out during an attack. */
+function PatternOutcome({ preset, policies }) {
+  const policy = policies.find((p) => p.id === preset.threat_policy);
+  if (!preset.response) return <div className="alert warning">The threat response is off: a rule in force changes nothing.</div>;
+  if (!policy) return <div className="alert warning">No threat policy is chosen: the built-in one is a dry run, a rule in force refuses nothing.</div>;
+  const tier = tierReached(policy.tiers, PATTERN_RULE_WEIGHT);
+  const action = tier ? tier.action : 'nothing';
+  const refuses = !policy.dry_run && (action === 'deny' || action === 'ban' || action === 'challenge');
+  return (
+    <div className={`alert ${refuses ? 'info' : 'warning'}`}>
+      A rule in force adds {PATTERN_RULE_WEIGHT} to the score. Under {policy.name}, that alone gives <b>{action}</b>
+      {policy.dry_run ? ', recorded only: the policy is in dry run' : ''}.
+      {!refuses && !policy.dry_run && ` Give it a deny tier at ${PATTERN_RULE_WEIGHT} or less for a rule to refuse on its own.`}
+    </div>
+  );
+}
+
 /**
  * The arming console.
  *
@@ -118,7 +147,8 @@ export function ProtectionPage() {
         entities('waf-configs').list(),
         entities('malware-scanners').list(),
         entities('api-contracts').list(),
-      ]).then(([policies, bots, configs, scanners, contracts]) => ({ policies, bots, configs, scanners, contracts })),
+        entities('threat-advisors').list(),
+      ]).then(([policies, bots, configs, scanners, contracts, advisors]) => ({ policies, bots, configs, scanners, contracts, advisors })),
     []
   );
 
@@ -255,6 +285,17 @@ export function ProtectionPage() {
                   onChange={(v) => set({ traffic_sensitivity: v })}
                 />
               )}
+              {s.key === 'patterns' && preset.patterns && (
+                <Segmented
+                  options={[
+                    { value: 'observe', label: 'Observe' },
+                    { value: 'review', label: 'Review' },
+                    { value: 'autonomous', label: 'Autonomous' },
+                  ]}
+                  value={preset.patterns_mode}
+                  onChange={(v) => set({ patterns_mode: v })}
+                />
+              )}
               {s.key === 'api_contract' && preset.api_contract && (
                 <Segmented
                   options={[
@@ -299,6 +340,72 @@ export function ProtectionPage() {
           </div>
         ))}
       </Card>
+
+      {preset.patterns && (
+        <Card
+          style={{ marginTop: 18 }}
+          title="Pattern guard"
+          description={`${PATTERN_MODES[preset.patterns_mode] || ''} A route is learned for a day of traffic first.`}
+          actions={
+            <Link className="small" to={`/workspaces/${workspace.id}/patterns`}>
+              See what was detected
+            </Link>
+          }
+        >
+          {preset.patterns_mode !== 'observe' && <PatternOutcome preset={preset} policies={refs.data.policies || []} />}
+          <div className="setting-row" style={{ marginTop: 8 }}>
+            <div>
+              <b>Sensitivity</b>
+              <div className="muted small">
+                How far above the busiest usual window a kind of requests must go: 8 times for low, 5 for medium, 3 for high.
+              </div>
+            </div>
+            <Segmented
+              options={[
+                { value: 'low', label: 'Low' },
+                { value: 'medium', label: 'Medium' },
+                { value: 'high', label: 'High' },
+              ]}
+              value={preset.patterns_sensitivity}
+              onChange={(v) => set({ patterns_sensitivity: v })}
+            />
+          </div>
+          <div className="setting-row top">
+            <div>
+              <b>Threat advisor</b>
+              <div className="muted small">
+                A decision model or an LLM asked for its opinion on each attack. A doubt holds an autonomous rule back.
+              </div>
+            </div>
+            <div>
+              <Select
+                value={preset.patterns_advisor || ''}
+                onChange={(v) => set({ patterns_advisor: v || null })}
+                options={options(refs.data.advisors || [], 'None — no opinion is asked')}
+                disabled={!writable}
+              />
+              <Link className="small" to="/advisors" style={{ marginTop: 6, display: 'inline-block' }}>
+                Manage threat advisors
+              </Link>
+            </div>
+          </div>
+          <div className="setting-row top">
+            <div>
+              <b>TLS fingerprint header</b>
+              <div className="muted small">
+                The header your CDN or load balancer sends the JA3 or JA4 in. Leave it empty unless it removes the one a client
+                sends: anyone could forge it otherwise.
+              </div>
+            </div>
+            <TextInput
+              value={preset.patterns_fingerprint_header || ''}
+              onChange={(v) => set({ patterns_fingerprint_header: v.trim() || null })}
+              placeholder="None"
+              disabled={!writable}
+            />
+          </div>
+        </Card>
+      )}
 
       {preset.uploads && (
         <Card

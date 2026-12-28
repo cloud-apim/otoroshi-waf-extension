@@ -3,6 +3,7 @@ package com.cloud.apim.otoroshi.extensions.waf.studio
 import com.cloud.apim.otoroshi.extensions.waf.access.BackofficeAccess
 import com.cloud.apim.otoroshi.extensions.waf.analytics.{PostureReport, RouteGovernance}
 import com.cloud.apim.otoroshi.extensions.waf.api.ApiReport
+import com.cloud.apim.otoroshi.extensions.waf.patterns.{PatternAdvisors, PatternView}
 import com.cloud.apim.otoroshi.extensions.waf.security.*
 import org.apache.pekko.stream.Materializer
 import org.apache.pekko.stream.scaladsl.Source
@@ -166,7 +167,8 @@ class ThreatStudioApi(env: Env, ext: CloudApimWafExtension) {
     "workspace-tuning",
     "workspace-learning",
     "entity-assign",
-    "rule-preview"
+    "rule-preview",
+    "workspace-patterns"
   )
 
   // what a caller may do on a workspace, in the words of the studio front
@@ -797,6 +799,39 @@ class ThreatStudioApi(env: Env, ext: CloudApimWafExtension) {
   }
 
   // ---------------------------------------------------------------------------------------------
+  // attack patterns, each of one route
+  // ---------------------------------------------------------------------------------------------
+
+  private def patternsOf(sc: Scope)(using call: ThreatStudioApiRequest): Seq[PatternView] = {
+    val ids = sc.visibleIds
+    security.patterns.all.filter(v => ids.contains(v.detection.routeId))
+  }
+
+  private def patternOf(sc: Scope, id: String)(using call: ThreatStudioApiRequest): PatternView =
+    patternsOf(sc).find(_.id == id).getOrElse(throw notFound("no such attack pattern on this workspace"))
+
+  private def patternResult(outcome: Either[String, PatternView]): Future[Result] = outcome match {
+    case Left(error) => throw conflict(error)
+    case Right(view) => security.patterns.jsonOf(Seq(view)).map(all => Results.Ok(all.value.head))
+  }
+
+  // unlike a ban, a temporary rule holds on its route alone: the right to write the routes is the one it takes
+  private def decidePattern(sc: Scope, id: String, form: JsObject)(using call: ThreatStudioApiRequest): Future[Result] = {
+    requireRespond(sc)
+    patternOf(sc, id)
+    if (!form.select("action").asOpt[String].exists(Seq("approve", "extend", "stop", "dismiss").contains))
+      throw badRequest("'action' must be approve, extend, stop or dismiss")
+    security.decidePattern(Some(operator), id, form, Json.obj("workspace" -> sc.rule.id)).flatMap(patternResult)
+  }
+
+  // always the advisor of the route: another one, named here, could be one the workspace may not see
+  private def askAboutPattern(sc: Scope, id: String)(using call: ThreatStudioApiRequest): Future[Result] = {
+    requireRespond(sc)
+    patternOf(sc, id)
+    security.patterns.ask(id, None).flatMap(patternResult)
+  }
+
+  // ---------------------------------------------------------------------------------------------
   // the contract a route names
   // ---------------------------------------------------------------------------------------------
 
@@ -1351,6 +1386,22 @@ class ThreatStudioApi(env: Env, ext: CloudApimWafExtension) {
     },
     route("POST", "/workspaces/:id/bans/_unban", wantsBody = true) {
       scope(call.param("id")).flatMap(sc => unban(sc, call.form))
+    },
+
+    // the attacks seen in its traffic, and the temporary rules against them
+
+    route("GET", "/workspaces/:id/patterns") {
+      scope(call.param("id")).flatMap { sc =>
+        security.patterns.jsonOf(patternsOf(sc)).map { all =>
+          Results.Ok(Json.obj("patterns" -> all, "status" -> security.patterns.status, "llm_extension" -> PatternAdvisors.available))
+        }
+      }
+    },
+    route("POST", "/workspaces/:id/patterns/:pid/_decide", wantsBody = true) {
+      scope(call.param("id")).flatMap(sc => decidePattern(sc, call.param("pid"), call.form))
+    },
+    route("POST", "/workspaces/:id/patterns/:pid/_ask", wantsBody = true) {
+      scope(call.param("id")).flatMap(sc => askAboutPattern(sc, call.param("pid")))
     },
 
     // the contract each route of the workspace names

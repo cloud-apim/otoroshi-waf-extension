@@ -20,8 +20,9 @@ DELETE /apis/waf.extensions.cloud-apim.com/v1/waf-configs/{id}
 ```
 
 The same shape for every other collection: `waf-rulesets`, `threat-policies`, `threat-feeds`,
-`asn-databases`, `geo-databases`, `crowdsec-bouncers`, `bot-policies`, `challenge-providers` and
-`honeypot-policies`.
+`asn-databases`, `geo-databases`, `crowdsec-bouncers`, `bot-policies`, `challenge-providers`,
+`honeypot-policies`, `alert-rules`, `malware-scanners`, `rule-feeds`, `api-contracts` and
+`threat-advisors`.
 
 ```bash
 curl -u "$APIKEY_ID:$APIKEY_SECRET" \
@@ -270,6 +271,11 @@ All under `/extensions/cloud-apim/extensions/waf/security`, backoffice-authentic
 | `POST` | `/_robots_txt` | `{"policy":"<id>"}` | The robots.txt a bot policy enforces |
 | `POST` | `/_alert_test` | `{"rule":{…}}` or `{"id":"<id>"}` | Send a test message to an alert rule's channel |
 | `POST` | `/_scanner_test` | `{"scanner":{…}}` or `{"id":"<id>"}` | EICAR must come back infected, a plain file clean |
+| `GET` | `/_patterns` | — | The attack patterns of the [pattern guard](../fabric/patterns.mdx), with their reasons, rule, advice and state |
+| `POST` | `/_pattern_decide` | `{"id":"pattern_…","action":"approve","duration_seconds":3600,"note":"…"}` | `approve`, `extend`, `stop` or `dismiss` |
+| `POST` | `/_pattern_ask` | `{"id":"pattern_…","advisor":"<id>"}` | Ask the threat advisor of its route, or another one |
+| `POST` | `/_advisor_test` | `{"advisor":{…}}` or `{"id":"<id>"}` | A made up vulnerability scan must be called an attack |
+| `GET` | `/_advisor_targets` | — | The decision models and providers of the LLM extension, when it is installed |
 | `POST` | `/_contract_check` | `{"spec":"…","base_path":""}` or `{"id":"<id>"}` | Compile an API contract: its version, base path, operations and warnings |
 | `POST` | `/_contract_fetch` | `{"url":"https://…"}` | Fetch a contract's text once, for it to be stored. Nothing is saved |
 | `GET` | `/_api_report?route_ids=a,b&zombie_days=90` | — | The [API reports](../api/reports.mdx): operations, shadow and zombie endpoints, drift, credentials |

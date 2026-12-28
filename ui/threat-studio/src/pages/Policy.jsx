@@ -4,15 +4,9 @@ import { EntitySection } from '../components/entities';
 import { Icon } from '../components/icons';
 import { Badge, Card, PageHeader, useAsync, useToast } from '../components/ui';
 import { useEntities } from '../lib/scope';
-import { PRESET_DEFAULTS, savePreset } from '../lib/workspaces';
+import { PRESET_DEFAULTS, savePreset, tierReached } from '../lib/workspaces';
 
 const DENYING = new Set(['deny', 'ban']);
-
-function tierReached(tiers, score) {
-  return (tiers || [])
-    .filter((t) => (t.min_score ?? 0) <= score)
-    .sort((a, b) => (b.min_score ?? 0) - (a.min_score ?? 0))[0];
-}
 
 /**
  * What a *lone* WAF verdict reaches under a policy, read straight from its weights and tiers.

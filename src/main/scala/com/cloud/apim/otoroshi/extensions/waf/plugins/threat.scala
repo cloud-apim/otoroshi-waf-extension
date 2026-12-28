@@ -372,8 +372,19 @@ class CloudApimThreatResponse extends NgRequestTransformer {
       // a ban it was explicitly told not to issue. The ledger charges what the policy judged, not the
       // raw sum, so a re-weighted or decisive WAF block accrues at its decided value. A throttled
       // request is not charged: a whole route's surge throttles everyone, and must never ban them
-      ledgerWeight = if (decision.enforced && decision.action.denies) decision.score else 0
+      ledgerWeight = if (decision.enforced && decision.action.denies) charged(score, decision, policy) else 0
     )
+  }
+
+  /**
+   * What a refusal adds to the caller's record.
+   *
+   * A rule against an attack pattern ends by itself or when someone stops it (BEH-8). A ban earned by
+   * matching it would outlive it, so its signal is left out of what is charged.
+   */
+  private def charged(score: ThreatScore, decision: ThreatDecision, policy: ThreatPolicy): Int = {
+    val others = score.signals.filterNot(_.source == ThreatSignal.PatternSource)
+    if (others.size == score.signals.size) decision.score else policy.effectiveScore(score.copy(signals = others))
   }
 
   private def apply(

@@ -117,6 +117,6 @@ test('a reveal is left as it is', () => {
 });
 
 test('every kind with secrets is a kind of the suite', () => {
-  const kinds = ['challenge-providers', 'alert-rules', 'crowdsec-bouncers', 'geo-databases', 'threat-feeds', 'rule-feeds', 'honeypot-policies'];
+  const kinds = ['challenge-providers', 'alert-rules', 'crowdsec-bouncers', 'geo-databases', 'threat-feeds', 'rule-feeds', 'honeypot-policies', 'threat-advisors'];
   assert.deepEqual(Object.keys(SECRET_FIELDS_BY_KIND).sort(), kinds.sort());
 });
