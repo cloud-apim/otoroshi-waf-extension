@@ -204,7 +204,7 @@ class SecurityModule(env: Env, extensionId: AdminExtensionId, configuration: Con
 
   private val keyPrefix: String = s"${env.storageRoot}:extensions:${extensionId.cleanup}"
 
-  val sharedState: SharedStateStore = new RedisSharedStateStore(() => redis())
+  val sharedState: SharedStateStore = new RedisSharedStateStore(() => redis())(using env.otoroshiExecutionContext, env)
 
   /**
    * Whether what one node writes to the shared state is visible to the others.

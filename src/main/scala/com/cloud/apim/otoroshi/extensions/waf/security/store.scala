@@ -1,6 +1,7 @@
 package com.cloud.apim.otoroshi.extensions.waf.security
 
 import org.apache.pekko.util.ByteString
+import otoroshi.env.Env
 import otoroshi.storage.RedisLike
 import otoroshi.utils.syntax.implicits.*
 
@@ -16,6 +17,8 @@ import scala.concurrent.{ExecutionContext, Future}
  */
 trait SharedStateStore {
   def set(key: String, value: String, ttlMillis: Option[Long]): Future[Unit]
+  // true for the one caller that set it, in one step whatever the datastore: what claims something once
+  def setnx(key: String, value: String, ttlMillis: Long): Future[Boolean]
   def hset(key: String, field: String, value: String): Future[Unit]
   def hgetall(key: String): Future[Map[String, String]]
   def hdel(key: String, fields: Seq[String]): Future[Unit]
@@ -31,10 +34,13 @@ trait SharedStateStore {
 }
 
 /** Production implementation, over whichever RedisLike the module resolved. */
-class RedisSharedStateStore(redis: () => RedisLike)(using ec: ExecutionContext) extends SharedStateStore {
+class RedisSharedStateStore(redis: () => RedisLike)(using ec: ExecutionContext, env: Env) extends SharedStateStore {
 
   override def set(key: String, value: String, ttlMillis: Option[Long]): Future[Unit] =
     redis().setBS(key, ByteString(value), None, ttlMillis).map(_ => ())
+
+  override def setnx(key: String, value: String, ttlMillis: Long): Future[Boolean] =
+    redis().setnxBS(key, ByteString(value), Some(ttlMillis))
 
   override def hset(key: String, field: String, value: String): Future[Unit] =
     redis().hsetBS(key, field, ByteString(value)).map(_ => ())
@@ -92,6 +98,13 @@ class InMemorySharedStateStore extends SharedStateStore {
     ().vfuture
   }
 
+  override def setnx(key: String, value: String, ttlMillis: Long): Future[Boolean] = {
+    alive(key)
+    val first = values.putIfAbsent(key, value).isEmpty
+    if (first) expiries.put(key, System.currentTimeMillis() + ttlMillis)
+    first.vfuture
+  }
+
   override def hset(key: String, field: String, value: String): Future[Unit] = {
     hashes.getOrElseUpdate(key, new TrieMap[String, String]()).put(field, value)
     ().vfuture
@@ -114,9 +127,9 @@ class InMemorySharedStateStore extends SharedStateStore {
     (if (alive(key)) values.get(key) else None).vfuture
 
   override def incrBy(key: String, by: Long): Future[Long] = {
-    val next = (if (alive(key)) values.get(key).flatMap(_.toLongOption).getOrElse(0L) else 0L) + by
-    values.put(key, next.toString)
-    next.vfuture
+    alive(key)
+    // in one step, as redis does
+    values.updateWith(key)(current => Some((current.flatMap(_.toLongOption).getOrElse(0L) + by).toString)).get.toLong.vfuture
   }
 
   override def pexpire(key: String, millis: Long): Future[Unit] = {

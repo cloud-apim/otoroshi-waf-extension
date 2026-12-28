@@ -37,13 +37,17 @@ allow that worker (`worker-src blob:`). The page tells the visitor when the chec
 deliberately narrow — roughly a quarter of a second to a few seconds on a phone. A wider range is
 not "more secure", it is a denial of service against your own users.
 
-:::note Two properties worth knowing
+:::note Three properties worth knowing
 **Puzzles are one-shot.** A challenge is stored and consumed on use, so a solution cannot be
 replayed. A stateless, self-signed challenge could be solved once and reused forever across the
 cluster, which turns the whole scheme into a formality.
 
 **Clearance is bound to the caller.** Without that, a scraping farm solves once and shares the
 cookie across every worker.
+
+**Clearance is bound to its provider.** What one provider accepted is not accepted by another, even
+with the same signing secret. Two providers used on the same host need two `cookie_name`s, or a
+visitor who goes from one to the other is challenged each time.
 :::
 
 ## Wiring it up

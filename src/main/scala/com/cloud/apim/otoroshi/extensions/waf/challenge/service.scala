@@ -30,6 +30,9 @@ class ChallengeService(
 
   private def keyOf(id: String): String = s"$keyPrefix:$id"
 
+  // set by the answer that gets the clearance
+  private def claimOf(id: String): String = s"$keyPrefix:$id:claimed"
+
   // -----------------------------------------------------------------------------------------------
   // issuing
   // -----------------------------------------------------------------------------------------------
@@ -40,7 +43,7 @@ class ChallengeService(
       val difficulty = Pow.difficultyFor(score, provider.difficultyFloor, provider.difficultyCeiling)
       val payload    = Json.obj("kind" -> "pow", "challenge" -> id, "difficulty" -> difficulty)
       store
-        .set(keyOf(id), Json.stringify(Json.obj("difficulty" -> difficulty, "score" -> score)), Some(provider.challengeTtl.toMillis))
+        .set(keyOf(id), Json.stringify(Json.obj("provider" -> provider.id, "difficulty" -> difficulty, "score" -> score)), Some(provider.challengeTtl.toMillis))
         .map(_ => IssuedChallenge(id, payload))
         .recover { case err: Throwable =>
           logger.warn(s"could not store challenge $id, it will not be verifiable", err)
@@ -75,6 +78,7 @@ class ChallengeService(
 
   private def clearanceFor(provider: ChallengeProvider, ip: Option[String], ua: Option[String], score: Int) =
     Pow.Clearance(
+      provider = provider.id,
       exp = (System.currentTimeMillis() / 1000L) + provider.clearanceTtl.toSeconds,
       ip = if (provider.bindIp) ip else None,
       ua = if (provider.bindUa) ua else None,
@@ -98,11 +102,18 @@ class ChallengeService(
           val stored     = Try(Json.parse(raw)).getOrElse(Json.obj())
           val difficulty = (stored \ "difficulty").asOpt[Int].getOrElse(provider.difficultyFloor)
           val score      = (stored \ "score").asOpt[Int].getOrElse(0)
-          if (!Pow.solves(challenge, nonce, difficulty)) {
+          // a puzzle is only good where it was given: another provider may ask for much more work
+          if (!(stored \ "provider").asOpt[String].contains(provider.id)) {
+            Left("unknown or expired challenge").vfuture
+          } else if (!Pow.solves(challenge, nonce, difficulty)) {
             Left("the solution does not meet the required difficulty").vfuture
           } else {
-            // one shot: consume it before granting, so the same nonce cannot be replayed
-            store.del(keyOf(challenge)).map(_ => Right(clearanceFor(provider, ip, ua, score)))
+            // one shot: the first to claim it gets the clearance. Deleting it is not enough, several
+            // requests may have read it before it goes away
+            store.setnx(claimOf(challenge), "1", provider.challengeTtl.toMillis).flatMap {
+              case false => Left("unknown or expired challenge").vfuture
+              case true  => store.del(keyOf(challenge)).map(_ => Right(clearanceFor(provider, ip, ua, score)))
+            }
           }
       }
     }

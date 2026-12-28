@@ -57,13 +57,18 @@ object Pow {
    *
    * Binding to the address and user-agent is what stops a solved token being handed around: a
    * scraper farm that solves once would otherwise share the cookie across every worker.
+   *
+   * It names the provider that gave it: providers may share a signing secret, and an easy puzzle
+   * must not be worth the hard one of another provider.
    */
-  final case class Clearance(exp: Long, ip: Option[String], ua: Option[String], score: Int)
+  final case class Clearance(provider: String, exp: Long, ip: Option[String], ua: Option[String], score: Int)
 
   object Clearance {
-    def json(c: Clearance): JsValue = Json.obj("exp" -> c.exp, "ip" -> c.ip, "ua" -> c.ua, "score" -> c.score)
+    def json(c: Clearance): JsValue =
+      Json.obj("provider" -> c.provider, "exp" -> c.exp, "ip" -> c.ip, "ua" -> c.ua, "score" -> c.score)
     def read(json: JsValue): Option[Clearance] = Try {
       Clearance(
+        provider = (json \ "provider").as[String],
         exp = (json \ "exp").as[Long],
         ip = (json \ "ip").asOpt[String],
         ua = (json \ "ua").asOpt[String],
@@ -81,6 +86,7 @@ object Pow {
 
   def verifyClearance(
       raw: String,
+      provider: String,
       secret: String,
       ip: Option[String],
       ua: Option[String],
@@ -95,6 +101,7 @@ object Pow {
           Try(new String(Base64.getUrlDecoder.decode(payload), "UTF-8")).toOption
             .flatMap(str => Try(Json.parse(str)).toOption)
             .flatMap(Clearance.read)
+            .filter(_.provider == provider)
             .filter(_.exp > now)
             .filter(c => c.ip.forall(bound => ip.contains(bound)))
             .filter(c => c.ua.forall(bound => ua.contains(bound)))
