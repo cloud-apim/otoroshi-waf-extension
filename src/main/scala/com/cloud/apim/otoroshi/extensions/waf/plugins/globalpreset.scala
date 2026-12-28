@@ -183,12 +183,15 @@ object CloudApimSecuritySuiteGlobalPresetConfig {
   val default: CloudApimSecuritySuiteGlobalPresetConfig = CloudApimSecuritySuiteGlobalPresetConfig()
 
   /**
-   * Every plugin the fabric is made of, the route-level preset included.
+   * The plugins that make a chain of their own, the route-level preset included.
    *
    * A route carrying any of them has been protected on purpose by whoever designed it, and laying a
    * second chain over that one is not additive: two WAF slots means two rule engines with two
    * configurations and nothing to say which is authoritative, and the second threat response reads
    * a score the first one has already acted on.
+   *
+   * The other guards are left out on purpose: a route with nothing but an upload guard would lose the
+   * WAF and the threat response of the table. The table completes it instead, see [[completing]].
    */
   private val fabric: Set[String] = Set(
     NgPluginHelper.pluginId[CloudApimSecuritySuitePreset],
@@ -204,6 +207,12 @@ object CloudApimSecuritySuiteGlobalPresetConfig {
 
   def carriesOwnProtection(plugins: NgPlugins): Boolean =
     plugins.slots.exists(slot => slot.enabled && fabric.contains(slot.plugin))
+
+  /** What is left of a chain laid down next to these plugins: a guard that is already there is not doubled. */
+  def completing(plugins: NgPlugins, chain: Seq[NgPluginInstance]): Seq[NgPluginInstance] = {
+    val own = plugins.slots.filter(_.enabled).map(_.plugin).toSet
+    chain.filterNot(slot => own.contains(slot.plugin))
+  }
 
   val format: Format[CloudApimSecuritySuiteGlobalPresetConfig] =
     new Format[CloudApimSecuritySuiteGlobalPresetConfig] {
@@ -310,7 +319,7 @@ object CloudApimSecuritySuiteGlobalPresetConfig {
       "type"  -> "bool",
       "label" -> "Leave already-protected routes alone",
       "props" -> Json.obj(
-        "help" -> "Skip any route that already carries the route-level preset or one of the fabric plugins, so a route protected on purpose is never given a second chain."
+        "help" -> "Skip any route that already carries the route-level preset or one of the fabric plugins, so a route protected on purpose is never given a second chain. A route with only another guard, for its uploads or its logins for instance, keeps that guard as it is and gets the rest."
       )
     )
   )
@@ -343,6 +352,9 @@ object CloudApimSecuritySuiteGlobalPresetConfig {
  * So is a call whose consumer brings the fabric, in the plan of an `Api` or in the plugins of its
  * apikey. That one is only known once the caller is: the guards of the access phase have run for the
  * table by then, and the table leaves the rest of the call to the plan.
+ *
+ * A route or a consumer that only brings one of the other guards, for its uploads or its logins for
+ * instance, keeps it as it is configured, and is given the rest of the rule.
  *
  * What it does not change: the expansion itself is delegated to the route-level preset, so both
  * produce the exact same chain with the exact same ordering indices, and the honeypot and the
@@ -377,18 +389,23 @@ class CloudApimSecuritySuiteGlobalPreset extends NgPresetPlugin {
     val hash       = ctx.config.hashCode()
     val config     = CloudApimSecuritySuiteGlobalPreset.configOf(hash, ctx.config)
     val resolve    = (expr: String) => expr.evaluateEl(ctx.attrs)
-    if (config.skipProtectedRoutes && CloudApimSecuritySuiteGlobalPreset.consumerBringsProtection(ctx.attrs)) {
+    val consumer   = if (config.skipProtectedRoutes) CloudApimSecuritySuiteGlobalPreset.consumerPlugins(ctx.attrs) else NgPlugins.empty
+    if (CloudApimSecuritySuiteGlobalPresetConfig.carriesOwnProtection(consumer)) {
       // the guards of the access phase ran for the table, then again for the plan
       ThreatBus.dropRepeated(ctx.attrs)
       Seq.empty
-    } else if (config.routeOnly) {
-      CloudApimSecuritySuiteGlobalPreset.decisions
-        .get(
-          s"${CloudApimSecuritySuiteGlobalPreset.cacheKeyOf(ctx.route)}::$hash",
-          _ => instances(config, ctx.route, resolve)
-        )
     } else {
-      instances(config, ctx.route, resolve)
+      val chain =
+        if (config.routeOnly)
+          CloudApimSecuritySuiteGlobalPreset.decisions
+            .get(
+              s"${CloudApimSecuritySuiteGlobalPreset.cacheKeyOf(ctx.route)}::$hash",
+              _ => instances(config, ctx.route, resolve)
+            )
+        else instances(config, ctx.route, resolve)
+      val kept  = CloudApimSecuritySuiteGlobalPresetConfig.completing(consumer, chain)
+      if (kept.size < chain.size) ThreatBus.dropRepeated(ctx.attrs)
+      kept
     }
   }
 
@@ -403,25 +420,28 @@ class CloudApimSecuritySuiteGlobalPreset extends NgPresetPlugin {
       resolve: String => String
   )(using env: Env): Seq[NgPluginInstance] =
     config.select(route, resolve) match {
-      case None                    => Seq.empty
-      case Some(rule) if rule.skip => Seq.empty
-      case Some(rule)              => fabric.instances(rule.preset)
+      case None                                     => Seq.empty
+      case Some(rule) if rule.skip                  => Seq.empty
+      case Some(rule) if config.skipProtectedRoutes =>
+        CloudApimSecuritySuiteGlobalPresetConfig.completing(route.plugins, fabric.instances(rule.preset))
+      case Some(rule)                               => fabric.instances(rule.preset)
     }
 }
 
 object CloudApimSecuritySuiteGlobalPreset {
 
   /**
-   * Whether the consumer of this call brings the fabric, in its plan or in the plugins of its apikey.
+   * What the consumer of this call brings, in its plan or in the plugins of its apikey.
    *
    * Otoroshi composes that chain once it knows the caller, then expands the global plugins again on
-   * the result: false the first time, whatever the plans of the `Api` carry.
+   * the result: empty the first time, whatever the plans of the `Api` carry.
    */
-  def consumerBringsProtection(attrs: TypedMap)(using env: Env): Boolean =
+  def consumerPlugins(attrs: TypedMap)(using env: Env): NgPlugins =
     attrs
       .get(otoroshi.plugins.Keys.ApiKeyKey)
       .flatMap(_.pluginFlow(env))
-      .exists(flow => CloudApimSecuritySuiteGlobalPresetConfig.carriesOwnProtection(flow.plugins))
+      .map(_.plugins)
+      .getOrElse(NgPlugins.empty)
 
   // Otoroshi expands presets on every request and caches nothing of it, and this one is read for
   // every route of the fleet. Both caches follow the five seconds of Otoroshi's own cachedConfig, so

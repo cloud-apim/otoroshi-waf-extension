@@ -212,6 +212,16 @@ export function enforcementOf(ws, { policies = [], configs = [] } = {}) {
   if (preset.reputation && preset.reputation_mode === 'block') reasons.push('IP reputation blocks');
   if (preset.fail2ban && !preset.fail2ban_dry_run) reasons.push('fail2ban bans');
   if (preset.api_contract && preset.api_contract_mode === 'enforce') reasons.push('the API contract refuses');
+  if (preset.uploads && preset.uploads_mode === 'enforce') reasons.push('the upload guard refuses');
+  if (preset.objects && preset.objects_budget > 0) reasons.push('the object budget refuses');
+  if (preset.error_leakage && preset.error_leakage_mode === 'mask') reasons.push('errors that leak are replaced');
+  const detectors = preset.sensitive_data_detectors || {};
+  if (
+    preset.sensitive_data &&
+    preset.sensitive_data_mode === 'enforce' &&
+    SENSITIVE_DETECTORS.some((d) => ['mask', 'block'].includes(detectors[d.id] || d.default))
+  )
+    reasons.push('sensitive data is masked');
   if (reasons.length > 0) return { armed: true, reason: reasons.join(', ') };
   if (preset.response && !preset.threat_policy) return { armed: false, reason: 'no threat policy: the built-in one is dry run' };
   if (preset.response && policy && policy.dry_run) return { armed: false, reason: `${policy.name} is in dry run` };

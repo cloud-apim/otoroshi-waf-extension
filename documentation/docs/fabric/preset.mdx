@@ -188,4 +188,6 @@ Both routes are supported and produce the same runtime chain. The preset is the 
 ordered wrongly.
 
 A route carrying any of these hand-composed slots is left alone by the [global
-preset](./global-preset.mdx), so a route tuned by hand does not end up with a second chain over it.
+preset](./global-preset.mdx#routes-that-protect-themselves), so a route tuned by hand does not end up
+with a second chain over it. One that only carries another guard, for its uploads or its logins for
+instance, keeps that guard and gets the rest from the table.

@@ -1,5 +1,6 @@
 package com.cloud.apim.otoroshi.extensions.waf.analytics
 
+import com.cloud.apim.otoroshi.extensions.waf.dlp.DlpAction
 import otoroshi.env.Env
 import otoroshi.next.models.{NgPluginInstance, NgRoute}
 import otoroshi.next.plugins.api.NgPluginHelper
@@ -43,11 +44,24 @@ final case class RoutePosture(
     gate: Boolean,
     response: Boolean,
     policy: Option[String],
-    policyDryRun: Boolean
+    policyDryRun: Boolean,
+    // what each of these does by itself, none when it is not there: `enforce`, `block` and `mask` act on a
+    // call, `score` leaves it to the response, the others only report
+    patterns: Option[String],
+    traffic: Option[String],
+    apiContract: Option[String],
+    uploads: Option[String],
+    login: Option[String],
+    objects: Option[String],
+    errorLeakage: Option[String],
+    sensitiveData: Option[String]
 ) {
 
+  private def guards: Seq[Option[String]] = Seq(patterns, traffic, apiContract, uploads, login, objects, errorLeakage, sensitiveData)
+
   /** Anything at all, on this route. */
-  def covered: Boolean = waf.isDefined || reputation.isDefined || bots || fail2ban.isDefined || gate || response
+  def covered: Boolean =
+    waf.isDefined || reputation.isDefined || bots || fail2ban.isDefined || gate || response || guards.exists(_.isDefined)
 
   /**
    * Whether a decision on this route can actually stop anything.
@@ -56,7 +70,8 @@ final case class RoutePosture(
    * is the reason this view exists. "Protected" without it means "configured".
    */
   def enforcing: Boolean =
-    (waf.isDefined && wafBlocking) || (response && !policyDryRun) || reputation.contains("block")
+    (waf.isDefined && wafBlocking) || (response && !policyDryRun) || reputation.contains("block") ||
+      guards.flatten.exists(RoutePosture.acting.contains)
 
   /** `route` when the protection is on the entity, `workspace` when the table decides, else `none`. */
   def source: String =
@@ -82,9 +97,21 @@ final case class RoutePosture(
     "response"        -> response,
     "policy"          -> policy,
     "policy_dry_run"  -> policyDryRun,
+    "patterns"        -> patterns,
+    "traffic"         -> traffic,
+    "api_contract"    -> apiContract,
+    "uploads"         -> uploads,
+    "login"           -> login,
+    "objects"         -> objects,
+    "error_leakage"   -> errorLeakage,
+    "sensitive_data"  -> sensitiveData,
     "covered"         -> covered,
     "enforcing"       -> enforcing
   )
+}
+
+object RoutePosture {
+  private val acting: Set[String] = Set("enforce", "block", "mask")
 }
 
 /**
@@ -107,6 +134,17 @@ object PostureReport {
   private val gateId       = NgPluginHelper.pluginId[CloudApimThreatGate]
   private val responseId   = NgPluginHelper.pluginId[CloudApimThreatResponse]
   private val presetId     = NgPluginHelper.pluginId[CloudApimSecuritySuitePreset]
+  private val patternsId   = NgPluginHelper.pluginId[CloudApimPatternGuard]
+  private val trafficId    = NgPluginHelper.pluginId[CloudApimTrafficGuard]
+  private val contractId   = NgPluginHelper.pluginId[CloudApimApiContract]
+  private val uploadsId    = NgPluginHelper.pluginId[CloudApimUploadGuard]
+  private val loginId      = NgPluginHelper.pluginId[CloudApimLoginGuard]
+  private val objectsId    = NgPluginHelper.pluginId[CloudApimObjectGuard]
+  private val leakageId    = NgPluginHelper.pluginId[CloudApimErrorLeakageGuard]
+  private val sensitiveId  = NgPluginHelper.pluginId[CloudApimSensitiveDataGuard]
+
+  // only for the slots a preset stands for, which are read off its settings: no request is involved
+  private val fabric = new CloudApimSecuritySuitePreset()
 
   def of(route: NgRoute, governance: RouteGovernance = RouteGovernance.none)(using env: Env): RoutePosture = {
     val ext   = env.adminExtensions.extension[CloudApimWafExtension]
@@ -145,6 +183,15 @@ object PostureReport {
       .filter(_.trim.nonEmpty)
     val policy    = policyRef.flatMap(r => ext.flatMap(_.security.policy(r)))
 
+    // the other guards are read from the slots a preset stands for, each with the settings it would run
+    // with. The ones of the route come first: the table does not double them
+    val laidDown  = presets.flatMap(raw =>
+      fabric.instances(CloudApimSecuritySuitePresetConfig.format.reads(raw).getOrElse(CloudApimSecuritySuitePresetConfig.default))
+    )
+    def guardSlot(id: String): Option[NgPluginInstance] = slot(id).orElse(laidDown.find(_.plugin == id))
+    def guard[A](id: String, format: Format[A], default: A): Option[A] =
+      guardSlot(id).map(i => format.reads(i.config.raw).getOrElse(default))
+
     RoutePosture(
       routeId = route.id,
       routeName = route.name,
@@ -165,7 +212,28 @@ object PostureReport {
       response = slot(responseId).isDefined || (presets.nonEmpty && presetOn("response", true)),
       policy = policy.map(_.name).orElse(policyRef),
       // no policy at all means the built-in one, which is dry run by definition
-      policyDryRun = policy.forall(_.dryRun)
+      policyDryRun = policy.forall(_.dryRun),
+      patterns = guard(patternsId, CloudApimPatternGuardConfig.format, CloudApimPatternGuardConfig.default).map(_.mode),
+      traffic = guardSlot(trafficId).map(_ => "score"),
+      // a contract that is missing, disabled or that does not compile checks nothing
+      apiContract = guard(contractId, CloudApimApiContractConfig.format, CloudApimApiContractConfig.default)
+        .filter(c => ext.map(_.security).exists(mod => mod.apiContractOf(c.contract, route.metadata).exists(mod.apiContracts.get(_).isRight)))
+        .map(c => if (c.enforces) "enforce" else "monitor"),
+      uploads = guard(uploadsId, CloudApimUploadGuardConfig.format, CloudApimUploadGuardConfig.default)
+        .map(c => if (c.enforces) "enforce" else "monitor"),
+      login = guardSlot(loginId).map(_ => "score"),
+      // its budget is the only part that refuses
+      objects = guard(objectsId, CloudApimObjectGuardConfig.format, CloudApimObjectGuardConfig.default).map { c =>
+        if (c.blocks && (c.budget > 0L || c.paths.exists(_.budget.exists(_ > 0L)))) "block"
+        else if (c.contribute) "score"
+        else "alert"
+      },
+      errorLeakage = guard(leakageId, CloudApimErrorLeakageConfig.format, CloudApimErrorLeakageConfig.default)
+        .map(c => if (c.masks) "mask" else "monitor"),
+      sensitiveData = guard(sensitiveId, CloudApimSensitiveDataConfig.format, CloudApimSensitiveDataConfig.default).flatMap { c =>
+        val actions = c.rules.map(_._2).filter(_ != DlpAction.Off)
+        Option.when(actions.nonEmpty)(if (c.enforces && actions.exists(_ != DlpAction.Log)) "enforce" else "monitor")
+      }
     )
   }
 

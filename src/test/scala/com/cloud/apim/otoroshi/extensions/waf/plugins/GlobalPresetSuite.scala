@@ -220,6 +220,27 @@ class GlobalPresetSuite extends munit.FunSuite {
     assert(expand(config, carrying("cp:otoroshi.next.plugins.ApikeyCalls")).nonEmpty, "unrelated plugins do not count")
   }
 
+  test("a route with a guard of its own keeps it, and the table lays down the others") {
+    val everything = PresetSuite.everything("waf-config_x")
+    val chain      = new CloudApimSecuritySuitePreset().instances(everything)
+    val config     = CloudApimSecuritySuiteGlobalPresetConfig(Seq(rule("all", Seq.empty, everything)))
+    def carrying(guard: NgPluginInstance, enabled: Boolean = true) =
+      route(slots = Seq(NgPluginInstance(plugin = guard.plugin, enabled = enabled)))
+
+    val (left, completed) = chain.partition(guard => expand(config, carrying(guard)).isEmpty)
+    assertEquals(
+      names(left),
+      Seq("CloudApimThreatGate", "CloudApimBotGuard", "CloudApimIpReputation", "CloudApimFail2Ban", "CloudApimWaf", "CloudApimThreatResponse"),
+      "the plugins that make a route protected on its own"
+    )
+    assert(completed.nonEmpty)
+    completed.foreach { guard =>
+      assertEquals(names(expand(config, carrying(guard))), names(chain.filterNot(_ == guard)), s"a route with its own ${guard.plugin}")
+      assertEquals(expand(config, carrying(guard, enabled = false)), chain, "a slot switched off guards nothing")
+      assertEquals(expand(config.copy(skipProtectedRoutes = false), carrying(guard)), chain, "the table wins when told so")
+    }
+  }
+
   test("the plugins of a plan are read as the ones of a route, a disabled slot left out") {
     def slot(enabled: Boolean) = NgPluginInstance(NgPluginHelper.pluginId[CloudApimSecuritySuitePreset], enabled = enabled)
     assert(CloudApimSecuritySuiteGlobalPresetConfig.carriesOwnProtection(NgPlugins(Seq(slot(enabled = true)))))

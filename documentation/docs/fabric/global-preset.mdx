@@ -169,17 +169,31 @@ Otoroshi expands the global slots and the route's own slots into a single chain.
 down, a route protected on purpose would end up with two rule engines and two threat responses, the
 second one reading a score the first has already acted on.
 
-A slot that is present but **disabled** protects nothing, so it does not hold the table back.
+The other guards — pattern, traffic, login, object and upload guards, API contract, error leakage and
+sensitive data guards — do not hold the table back: one of them alone is not a protection. The route
+**keeps the one it has**, with its settings and the paths it is limited to, and the table lays down all
+the rest. An upload guard that only monitors on the route is therefore not doubled by one that
+refuses in the table.
+
+:::note Mind the order of a guard you place yourself
+A guard of the route runs where its slot puts it, and a slot with no `plugin_index` runs after the
+ones of the table, the threat response included. For the login and object guards, which add to the
+score, give the slot a `transform_request` index under the response's `900`. The route designer does
+it for you.
+:::
+
+A slot that is present but **disabled** protects nothing: the table acts as if it were not there.
 
 The same goes for a **plan** of an `Api` that carries the preset, and for an apikey with fabric plugins
 of its own: the WAF, the threat response and the policy are the ones of the plan. One thing differs,
 since the plan is only known once the caller is identified. The guards that run before that, the
 threat gate, bot guard, IP reputation, fail2ban and traffic guard of the table, still run on these
 calls, and can refuse them. They are also what protects an `Api` from the callers it never
-identifies. What such a guard reports is counted once in the score when the plan runs it as well.
+identifies. What such a guard reports is counted once in the score when the plan runs it as well. A
+plan that only carries one of the other guards keeps it, and the table lays down the rest.
 
 Set `skip_protected_routes` to `false` to let the table win instead — and then make sure the routes
-concerned carry no fabric plugin of their own.
+concerned carry no plugin of the suite of their own.
 
 ## Cost, and how fresh the table is
 

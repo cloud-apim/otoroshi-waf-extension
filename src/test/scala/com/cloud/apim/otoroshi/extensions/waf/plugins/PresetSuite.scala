@@ -1,8 +1,29 @@
 package otoroshi_plugins.com.cloud.apim.otoroshi.extensions.waf.plugins
 
+import io.github.classgraph.ClassGraph
 import otoroshi.next.models.NgPluginInstance
-import otoroshi.next.plugins.api.NgPluginHelper
-import play.api.libs.json.Json
+import otoroshi.next.plugins.api.{NgIncomingRequestValidator, NgNamedPlugin, NgPluginHelper, NgPresetPlugin}
+import play.api.libs.json.{JsBoolean, JsObject, Json}
+
+import java.lang.reflect.Modifier
+import scala.jdk.CollectionConverters.*
+
+object PresetSuite {
+
+  private val fields: JsObject = CloudApimSecuritySuitePresetConfig.default.json.as[JsObject]
+
+  private def read(json: JsObject): CloudApimSecuritySuitePresetConfig = CloudApimSecuritySuitePresetConfig.format.reads(json).get
+
+  /** The switches of the preset, read from what it writes, so that a new section is in here by itself. */
+  val switches: Seq[String] = fields.fields.toSeq.collect { case (name, _: JsBoolean) => name }
+
+  /** The preset with nothing on but the given switches. */
+  def only(names: Seq[String], settings: JsObject): CloudApimSecuritySuitePresetConfig =
+    read(fields ++ JsObject(switches.map(name => name -> JsBoolean(names.contains(name)))) ++ settings)
+
+  /** The preset with every section on. */
+  def everything(wafConfig: String): CloudApimSecuritySuitePresetConfig = only(switches, Json.obj("waf_config" -> wafConfig))
+}
 
 /**
  * The preset exists to make the chain order structural instead of documented, so the order is what
@@ -25,6 +46,20 @@ class PresetSuite extends munit.FunSuite {
       names(chain(full)),
       Seq("CloudApimThreatGate", "CloudApimBotGuard", "CloudApimIpReputation", "CloudApimWaf", "CloudApimThreatResponse")
     )
+  }
+
+  test("every plugin of the suite that goes on a route has a section in the preset") {
+    // the global preset and the route posture are both checked against the preset with everything on: a plugin
+    // it does not lay down would be missing there as well
+    val scan    = new ClassGraph().acceptPackages("otoroshi_plugins.com.cloud.apim.otoroshi.extensions.waf.plugins").scan()
+    val classes = try scan.getAllClasses.loadClasses().asScala.toSeq
+    finally scan.close()
+    def is[A](c: Class[?])(using tag: reflect.ClassTag[A]): Boolean = tag.runtimeClass.isAssignableFrom(c)
+    val onRoutes = classes.filter { c =>
+      is[NgNamedPlugin](c) && !Modifier.isAbstract(c.getModifiers) && !is[NgPresetPlugin](c) && !is[NgIncomingRequestValidator](c)
+    }
+    assert(onRoutes.nonEmpty)
+    assertEquals(chain(PresetSuite.everything("waf-config_x")).map(_.plugin).toSet, onRoutes.map(c => s"cp:${c.getName}").toSet)
   }
 
   test("fail2ban is off by default — it is the one detector your own clients can trip") {

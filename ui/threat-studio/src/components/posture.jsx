@@ -1,6 +1,14 @@
 import { Badge } from './ui';
 import { Icon } from './icons';
 
+const ACTS = ['enforce', 'block', 'mask'];
+const SCORES = ['score', 'review', 'autonomous'];
+
+/** A guard that says what it does by itself: act, add to the score the response acts on, or only report. */
+function guardMark(label, mode) {
+  return mode && { label: `${label} · ${mode}`, cls: ACTS.includes(mode) ? 'armed' : SCORES.includes(mode) ? 'on' : 'observing' };
+}
+
 /**
  * A posture, read across a row of marks.
  *
@@ -14,6 +22,7 @@ export function PostureMarks({ posture }) {
   const marks = [
     posture.gate && { label: 'Gate', cls: 'on' },
     posture.bots && { label: 'Bots', cls: 'on' },
+    guardMark('Patterns', posture.patterns),
     posture.reputation && {
       label: `Reputation · ${posture.reputation}`,
       cls: posture.reputation === 'block' ? 'armed' : 'observing',
@@ -22,14 +31,21 @@ export function PostureMarks({ posture }) {
       label: `Fail2ban · ${posture.fail2ban}`,
       cls: posture.fail2ban === 'armed' ? 'armed' : 'observing',
     },
+    guardMark('Traffic', posture.traffic),
+    guardMark('API contract', posture.api_contract),
     posture.waf && {
       label: `WAF · ${posture.waf_blocking ? 'block' : 'monitor'}`,
       cls: posture.waf_blocking ? 'armed' : 'observing',
     },
+    guardMark('Uploads', posture.uploads),
+    guardMark('Login', posture.login),
+    guardMark('Objects', posture.objects),
     posture.response && {
       label: `Response · ${posture.policy_dry_run ? 'dry run' : 'armed'}`,
       cls: posture.policy_dry_run ? 'observing' : 'armed',
     },
+    guardMark('Error leakage', posture.error_leakage),
+    guardMark('Sensitive data', posture.sensitive_data),
   ].filter(Boolean);
   if (marks.length === 0) return <span className="faint small">nothing attached</span>;
   return (
