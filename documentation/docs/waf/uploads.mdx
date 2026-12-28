@@ -26,13 +26,13 @@ streams to the backend, and refuses what it finds disguised. Form fields are lef
 | The content is not of an allowed kind, when there is a list | `type_not_allowed` | `415` |
 | The content is of another family than its name or declared type say: a PDF named `.jpg` | `type_mismatch` | `415` |
 | An image, document or media file that also carries PHP, JSP or a script tag | `polyglot` | `415` |
-| An archive entry escaping its directory: `../`, an absolute path, a drive letter | `zip_slip` | `400` |
+| An archive entry escaping its directory: `../`, an absolute path, a drive letter, a tar link pointing out of it | `zip_slip` | `400` |
 | The archives expand past their size or ratio budget | `archive_bomb` | `413` |
 | Archives nested deeper than allowed | `archive_depth` | `413` |
 | More archive entries than allowed | `archive_entries` | `413` |
-| An archive nothing here can read: encrypted, an unknown compression method, 7z, rar, xz, zstd, bzip2 | `unreadable_archive` | `415` |
+| An archive nothing here can read: encrypted, an unknown compression method, 7z, rar, xz, zstd, bzip2, or one tools would extract differently | `unreadable_archive` | `415` |
 | Too many files, or a file too large | `too_many_files`, `file_too_large` | `413` |
-| A body that is not valid multipart | `malformed_multipart` | `400` |
+| A body that is not valid multipart, that servers would cut in different places, or a part that says two different things | `malformed_multipart` | `400` |
 | The [malware scanner](#malware-scanning) found something | `malware` | `403` |
 | The malware scanner could not scan a file, and the route refuses that | `scan_failed` | `503` |
 
@@ -45,6 +45,10 @@ stream (`shell.php::$DATA`), at a NUL byte, and an extension stops at a semicolo
 `shell.php.jpg` as PHP whenever a handler is mapped by extension. An RFC 8187 name
 (`filename*=UTF-8''...`) is decoded before it is judged.
 
+A part can name its file twice, `filename` being the plain version of `filename*` for a server that
+does not read it. Both are judged, and they must have the same last extension. A part that gives the
+same parameter or the same header twice is refused: two servers would keep two different files.
+
 ### Content
 
 The first 64 KB of each file say what it is: PNG, JPEG, GIF, WebP, BMP, TIFF, ICO, HEIC and AVIF;
@@ -53,6 +57,9 @@ tar, 7z, rar, xz, zstd and bzip2; MP4, WebM, Ogg, FLAC, WAV and AVI; ELF, PE, Ma
 DEX and WebAssembly executables; PHP, JSP and ASP code and shebang scripts; HTML, and SVG, which is
 an image unless it carries a script, an event handler or a `javascript:` link, in which case it is
 HTML. Anything else is `text` or `binary`.
+
+Code hidden in an image, a document or a media file is looked for up to its end, and so are the
+scripts of an SVG.
 
 Kinds: `image`, `document`, `archive`, `media`, `executable`, `script`, `html`, `text`, `binary`.
 
@@ -64,7 +71,14 @@ contradicts nothing.
 
 A zip is read from its local headers as it streams, and every entry is actually inflated: the sizes
 a header declares can lie, what an entry inflates to cannot. An entry that is itself a zip is read
-the same way, one level deeper. The budget is the whole request's: every archive of the upload
+the same way, one level deeper. Most tools extract what the central directory at the end says, so it
+is then compared with what was read: every entry it lists has to be one that was, in the same place
+and under the same name, with nothing after it.
+
+A tar is read too, alone or in a gzip file, which counts as one archive: the names of its entries,
+the long ones included, where its links point, and the archives inside it.
+
+The budget is the whole request's: every archive of the upload
 counts against the same expanded size and ratio, so two hundred archives just under the limit are
 as much of a bomb as one over it. A gzip file is decoded and counted the same way.
 
