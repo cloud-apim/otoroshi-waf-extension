@@ -111,7 +111,8 @@ final case class FeedSnapshot(
 }
 
 object FeedSnapshot {
-  def failed(feed: ThreatFeed, error: String, previous: Option[FeedSnapshot]): FeedSnapshot = {
+  def failed(feed: ThreatFeed, reason: String, previous: Option[FeedSnapshot]): FeedSnapshot = {
+    val error = SourceUrl.scrub(reason, feed.url)
     previous match {
       // a failed refresh must never empty a feed — keep serving the last good content and surface the error
       case Some(prev) => prev.copy(error = Some(error), fetchedAt = System.currentTimeMillis())

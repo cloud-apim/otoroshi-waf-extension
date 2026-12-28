@@ -32,6 +32,9 @@ entity actually does.
 :::tip Put credentials in a vault
 `headers` is filled from Otoroshi's secret backends, so an API key belongs in a reference rather
 than in the entity: `{ "Key": "${vault://kubernetes/abuseipdb/token}" }`.
+
+The url takes one as well, for a provider that wants the key there. The status of a feed shows the
+reference, never the key, and leaves the query string out; the errors do not repeat the url either.
 :::
 
 ## Formats

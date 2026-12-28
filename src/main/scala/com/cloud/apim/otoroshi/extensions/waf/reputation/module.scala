@@ -322,7 +322,7 @@ class ReputationModule(env: Env, extensionId: AdminExtensionId, configuration: C
       method = "GET",
       path = s"$basePath/_status",
       wantsBody = false,
-      handle = (_, _, _, _) => Results.Ok(status).vfuture
+      handle = (_, _, _, _) => status().map(s => Results.Ok(s))
     ),
     AdminExtensionBackofficeAuthRoute(
       method = "POST",
@@ -362,14 +362,28 @@ class ReputationModule(env: Env, extensionId: AdminExtensionId, configuration: C
     )
   )
 
-  private def status: JsValue = {
+  /**
+   * The state of every source. The urls are read from the store, where they hold a reference to a vault
+   * and not the secret it stands for.
+   */
+  private def status(): Future[JsValue] = {
+    given Env = env
+    for {
+      feeds    <- datastores.threatFeedDatastore.findAll()
+      asn      <- datastores.asnDatabaseDatastore.findAll()
+      geo      <- datastores.geoDatabaseDatastore.findAll()
+      bouncers <- datastores.crowdSecBouncerDatastore.findAll()
+    } yield statusWith((feeds.map(f => f.id -> f.url) ++ asn.map(d => d.id -> d.url) ++ geo.map(d => d.id -> d.url) ++ bouncers.map(b => b.id -> b.lapiUrl)).toMap)
+  }
+
+  private def statusWith(stored: Map[String, String]): JsValue = {
     val feeds = states.allThreatFeeds().map { feed =>
       val snapshot = states.registry.snapshot(feed.id)
       Json.obj(
         "id"       -> feed.id,
         "name"     -> feed.name,
         "enabled"  -> feed.enabled,
-        "url"      -> feed.url,
+        "url"      -> SourceUrl.shown(stored.get(feed.id), feed.url),
         "format"   -> feed.format,
         "action"   -> feed.action,
         "weight"   -> feed.weight,
@@ -383,7 +397,7 @@ class ReputationModule(env: Env, extensionId: AdminExtensionId, configuration: C
         "id"       -> db.id,
         "name"     -> db.name,
         "enabled"  -> db.enabled,
-        "url"      -> db.url,
+        "url"      -> SourceUrl.shown(stored.get(db.id), db.url),
         "snapshot" -> states.registry.asnSnapshot(db.id).map(_.json).getOrElse(JsNull).asValue
       )
     }
@@ -392,8 +406,8 @@ class ReputationModule(env: Env, extensionId: AdminExtensionId, configuration: C
         "id"       -> db.id,
         "name"     -> db.name,
         "enabled"  -> db.enabled,
-        "url"      -> GeoDatabase.redact(db.url),
-        "snapshot" -> states.registry.geoSnapshot(db.id).map(_.json).getOrElse(JsNull).asValue
+        "url"      -> SourceUrl.shown(stored.get(db.id), db.url),
+        "snapshot" -> states.registry.geoSnapshot(db.id).map(s => geoJson(s, stored.get(db.id))).getOrElse(JsNull).asValue
       )
     }
     val bouncers = states.allCrowdSecBouncers().map { bouncer =>
@@ -401,7 +415,7 @@ class ReputationModule(env: Env, extensionId: AdminExtensionId, configuration: C
         "id"            -> bouncer.id,
         "name"          -> bouncer.name,
         "enabled"       -> bouncer.enabled,
-        "lapi_url"      -> bouncer.lapiUrl,
+        "lapi_url"      -> SourceUrl.shown(stored.get(bouncer.id), bouncer.lapiUrl),
         "action"        -> bouncer.action,
         "weight"        -> bouncer.weight,
         "push_enabled"  -> bouncer.pushEnabled,
@@ -411,6 +425,11 @@ class ReputationModule(env: Env, extensionId: AdminExtensionId, configuration: C
     }
     Json.obj("feeds" -> JsArray(feeds), "crowdsec" -> JsArray(bouncers), "asn" -> JsArray(asn), "geo" -> JsArray(geo), "rbl" -> rbl.status)
   }
+
+  /** A geolocation snapshot says which file it holds: only where from, when the vault has a part of its path. */
+  private def geoJson(snapshot: GeoSnapshot, stored: Option[String]): JsValue =
+    if (stored.exists(!SourceUrl.hasReference(_))) snapshot.json
+    else snapshot.json.as[JsObject] ++ Json.obj("url" -> snapshot.url.map(SourceUrl.origin))
 
   private def handleTemplate(body: JsValue): Future[Result] = {
     body.select("entry").asOptString.flatMap(id => ThreatFeed.fromCatalog(id, env)) match {
@@ -430,8 +449,12 @@ class ReputationModule(env: Env, extensionId: AdminExtensionId, configuration: C
   private def handleRefreshGeo(): Future[Result] = {
     val dbs = states.allGeoDatabases().filter(_.usable)
     if (dbs.isEmpty) Results.Ok(Json.obj("done" -> false, "error" -> "no usable geolocation database")).vfuture
-    else Future.sequence(dbs.map(geoRefresher.refresh)).map { snaps =>
-      Results.Ok(Json.obj("done" -> snaps.forall(_.error.isEmpty), "snapshots" -> JsArray(snaps.map(_.json))))
+    else {
+      given Env = env
+      for {
+        stored <- datastores.geoDatabaseDatastore.findAll().map(_.map(d => d.id -> d.url).toMap)
+        snaps  <- Future.sequence(dbs.map(db => geoRefresher.refresh(db).map(db -> _)))
+      } yield Results.Ok(Json.obj("done" -> snaps.forall(_._2.error.isEmpty), "snapshots" -> JsArray(snaps.map { case (db, s) => geoJson(s, stored.get(db.id)) })))
     }
   }
 

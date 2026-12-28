@@ -86,10 +86,7 @@ object GeoDatabase {
   }
 
   /** A url as it may be shown or logged: some providers put the token in the query string. */
-  def redact(url: String): String = {
-    val idx = url.indexOf('?')
-    if (idx < 0) url else s"${url.substring(0, idx)}?…"
-  }
+  def redact(url: String): String = com.cloud.apim.otoroshi.extensions.waf.reputation.SourceUrl.redact(url)
 
   val format: Format[GeoDatabase] = new Format[GeoDatabase] {
     override def writes(o: GeoDatabase): JsValue = o.location.jsonWithKey ++ Json.obj(

@@ -268,6 +268,7 @@ class GeoRefresher(
       else Future.delegate(attempt(db, db.candidates(YearMonth.now(ZoneOffset.UTC)), previous))
     result
       .recover { case err: Throwable => GeoSnapshot.failed(s"refresh failed: ${err.getMessage}", previous, now()) }
+      .map(s => s.copy(error = s.error.map(SourceUrl.scrub(_, (db.url +: db.candidates(YearMonth.now(ZoneOffset.UTC)))*))))
       .map { snapshot =>
         registry.putGeoSnapshot(db.id, snapshot)
         // the generation that was serving until now, if this refresh replaced it
@@ -309,7 +310,7 @@ class GeoRefresher(
               Future(blocking(install(db, url, response, download)))
             case status                   =>
               Files.deleteIfExists(download)
-              Future.successful(GeoSnapshot.failed(s"${GeoDatabase.redact(url)} responded with $status", previous, now()))
+              Future.successful(GeoSnapshot.failed(s"$url responded with $status", previous, now()))
           }
         }
         .andThen { case _ => Files.deleteIfExists(download) }

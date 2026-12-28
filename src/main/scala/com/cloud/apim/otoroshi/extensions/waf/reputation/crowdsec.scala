@@ -69,17 +69,18 @@ class CrowdSecClient(http: ReputationHttpClient, registry: ReputationRegistry, l
                 )
               }
               Right(store.size)
-            case Left(error) =>
+            case Left(reason) =>
+              val error = SourceUrl.scrub(reason, bouncer.lapiUrl, bouncer.baseUrl)
               store.lastError = Some(error)
               logger.warn(s"crowdsec '${bouncer.name}' (${bouncer.id}) sync failed: $error")
               Left(error)
           }
         }
         .andThen { case Failure(err) =>
-          store.lastError = Some(s"lapi call failed: ${err.getMessage}")
+          store.lastError = Some(SourceUrl.scrub(s"lapi call failed: ${err.getMessage}", bouncer.lapiUrl, bouncer.baseUrl))
           logger.warn(s"crowdsec '${bouncer.name}' (${bouncer.id}) sync failed", err)
         }
-        .recover { case err: Throwable => Left(s"lapi call failed: ${err.getMessage}") }
+        .recover { case err: Throwable => Left(SourceUrl.scrub(s"lapi call failed: ${err.getMessage}", bouncer.lapiUrl, bouncer.baseUrl)) }
     }
   }
 

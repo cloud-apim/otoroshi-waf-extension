@@ -44,10 +44,13 @@ final case class AsnSnapshot(
 
 object AsnSnapshot {
   def empty: AsnSnapshot = AsnSnapshot(IpRangeMap.empty[AsnRecord], 0, 0, 0L, None)
-  def failed(error: String, url: String, previous: Option[AsnSnapshot]): AsnSnapshot = previous match {
-    // a failed refresh must not blind the classifier — keep the table we already have
-    case Some(prev) => prev.copy(error = Some(error), fetchedAt = System.currentTimeMillis(), url = url)
-    case None       => AsnSnapshot(IpRangeMap.empty[AsnRecord], 0, 0, System.currentTimeMillis(), Some(error), url)
+  def failed(reason: String, url: String, previous: Option[AsnSnapshot]): AsnSnapshot = {
+    val error = SourceUrl.scrub(reason, url)
+    previous match {
+      // a failed refresh must not blind the classifier — keep the table we already have
+      case Some(prev) => prev.copy(error = Some(error), fetchedAt = System.currentTimeMillis(), url = url)
+      case None       => AsnSnapshot(IpRangeMap.empty[AsnRecord], 0, 0, System.currentTimeMillis(), Some(error), url)
+    }
   }
 }
 

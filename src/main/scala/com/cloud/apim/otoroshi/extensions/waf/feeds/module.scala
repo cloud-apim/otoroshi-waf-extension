@@ -258,7 +258,8 @@ final class RuleFeedModule(
   private def unfit(version: String, checks: Seq[PackCheck]): String =
     checks.find(!_.ok).map(c => s"version $version refused: pack '${c.id}' ${c.errors.head}").getOrElse("")
 
-  private def refuse(feed: RuleFeed, state: FeedState, error: String, checks: Seq[PackCheck]): Future[FeedState] = {
+  private def refuse(feed: RuleFeed, state: FeedState, reason: String, checks: Seq[PackCheck]): Future[FeedState] = {
+    val error = com.cloud.apim.otoroshi.extensions.waf.reputation.SourceUrl.scrub(reason, feed.url)
     logger.warn(s"rule feed '${feed.name}': $error")
     save(feed.id, state.copy(lastError = Some(error), lastChecks = checks))
   }
