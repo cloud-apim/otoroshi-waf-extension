@@ -190,6 +190,19 @@ class CrowdSecIntegrationSuite extends munit.FunSuite {
     assert(store.lookup("198.51.101.1").isEmpty, "an address outside the range must not match")
   }
 
+  test("an ipv6 decision matches the address the way the jvm writes it, until it is deleted") {
+    cscli("decisions", "add", "--ip", "2001:db8::10", "--duration", "4h", "--reason", "otoroshi-test-v6")
+    cscli("decisions", "add", "--range", "2001:db8:1::/48", "--duration", "4h", "--reason", "otoroshi-test-v6-range")
+    val b = bouncer("pull-v6")
+    def held(ip: String) = registry.crowdSecStore("pull-v6").lookup(ip).isDefined
+    eventually("the ipv6 decisions to reach the stream") {
+      await(client.pull(b)).isRight && held("2001:db8:0:0:0:0:0:10") && held("2001:db8:1:0:0:0:0:42")
+    }
+    assert(!held("2001:db8:0:0:0:0:0:11"))
+    cscli("decisions", "delete", "--ip", "2001:db8::10")
+    eventually("the deletion to reach the stream")(await(client.pull(b)).isRight && !held("2001:db8:0:0:0:0:0:10"))
+  }
+
   test("a deleted decision disappears on the next delta") {
     cscli("decisions", "add", "--ip", "203.0.113.77", "--duration", "4h", "--reason", "otoroshi-test-delete")
     val b = bouncer("pull-3")
@@ -276,13 +289,16 @@ class CrowdSecIntegrationSuite extends munit.FunSuite {
     }
   }
 
-  test("a rejected machine password is reported and the batch is not silently lost twice") {
+  test("a rejected machine password is reported, and the batch goes out once it is corrected") {
     val b = bouncer("push-5", push = true, password = "wrong-password")
     client.enqueue(b, CrowdSecSignal("203.0.113.205", "detection"))
     val result = await(client.flush(b))
     assert(result.isLeft, s"a bad machine password must fail, got $result")
     assert(result.left.exists(_.toLowerCase.contains("login")), s"the error should name the login step: $result")
     assert(!decisionValues.contains("203.0.113.205"))
+    assertEquals(client.pendingPushes("push-5"), 1)
+    assertEquals(await(client.flush(bouncer("push-5", push = true))), Right(1))
+    assertEquals(client.pendingPushes("push-5"), 0)
   }
 
   test("flushing an empty queue is a no-op, not a call") {

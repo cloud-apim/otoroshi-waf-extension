@@ -160,13 +160,17 @@ final class CrowdSecStore {
 
   def size: Int = exact.size + ranges.size
 
+  // an ipv6 address has many spellings: CrowdSec writes `2001:db8::1`, the JVM `2001:db8:0:0:0:0:0:1`. Both sides
+  // are compared in the JVM's, which also reads an ipv4 address mapped in ipv6 as the ipv4 one
+  private def normalized(value: String): String = GeoLocation.address(value).map(_.getHostAddress).getOrElse(value)
+
   def applyDelta(added: Seq[CrowdSecDecision], deleted: Seq[CrowdSecDecision]): Unit = {
     var rangesTouched = false
     deleted.foreach { decision =>
       if (decision.scope.equalsIgnoreCase("range")) {
         if (ranges.remove(decision.value).isDefined) rangesTouched = true
       } else {
-        exact.remove(decision.value)
+        exact.remove(normalized(decision.value))
       }
     }
     added.foreach { decision =>
@@ -174,7 +178,7 @@ final class CrowdSecStore {
         ranges.put(decision.value, decision)
         rangesTouched = true
       } else {
-        exact.put(decision.value, decision)
+        exact.put(normalized(decision.value), decision)
       }
     }
     if (rangesTouched) {
@@ -191,9 +195,10 @@ final class CrowdSecStore {
   }
 
   def lookup(ip: String): Option[CrowdSecDecision] = {
-    exact.get(ip).orElse {
+    val address = normalized(ip)
+    exact.get(address).orElse {
       // the range index answers first; the scan only runs on an actual hit, and range decisions are few
-      if (rangeSet.contains(ip)) ranges.values.find(d => IpRangeSet.build(Seq(d.value)).set.contains(ip))
+      if (rangeSet.contains(address)) ranges.values.find(d => IpRangeSet.build(Seq(d.value)).set.contains(address))
       else None
     }
   }

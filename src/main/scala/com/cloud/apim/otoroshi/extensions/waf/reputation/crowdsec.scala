@@ -54,25 +54,24 @@ class CrowdSecClient(http: ReputationHttpClient, registry: ReputationRegistry, l
           )
         )
         .map { response =>
-          if (response.status == 200) {
-            val json    = Try(Json.parse(response.body)).getOrElse(Json.obj())
-            val added   = decisions(json, "new", bouncer)
-            val deleted = decisions(json, "deleted", bouncer)
-            if (startup) store.reset()
-            store.applyDelta(added, deleted)
-            store.initialized = true
-            store.lastError = None
-            if (added.nonEmpty || deleted.nonEmpty) {
-              logger.debug(
-                s"crowdsec '${bouncer.name}' sync: +${added.size} -${deleted.size}, ${store.size} decisions held"
-              )
-            }
-            Right(store.size)
-          } else {
-            val error = s"lapi responded with ${response.status}: ${response.body.take(200)}"
-            store.lastError = Some(error)
-            logger.warn(s"crowdsec '${bouncer.name}' (${bouncer.id}) sync failed: $error")
-            Left(error)
+          delta(response) match {
+            case Right(json) =>
+              val added   = decisions(json, "new", bouncer)
+              val deleted = decisions(json, "deleted", bouncer)
+              if (startup) store.reset()
+              store.applyDelta(added, deleted)
+              store.initialized = true
+              store.lastError = None
+              if (added.nonEmpty || deleted.nonEmpty) {
+                logger.debug(
+                  s"crowdsec '${bouncer.name}' sync: +${added.size} -${deleted.size}, ${store.size} decisions held"
+                )
+              }
+              Right(store.size)
+            case Left(error) =>
+              store.lastError = Some(error)
+              logger.warn(s"crowdsec '${bouncer.name}' (${bouncer.id}) sync failed: $error")
+              Left(error)
           }
         }
         .andThen { case Failure(err) =>
@@ -81,6 +80,26 @@ class CrowdSecClient(http: ReputationHttpClient, registry: ReputationRegistry, l
         }
         .recover { case err: Throwable => Left(s"lapi call failed: ${err.getMessage}") }
     }
+  }
+
+  /**
+   * The two lists of a stream answer, each of which can be `null` or left out when it has nothing.
+   *
+   * Anything else is an error: the page of a proxy read as an empty delta would pass for a mirror in sync.
+   */
+  private def delta(response: HttpResult): Either[String, JsValue] = {
+    if (response.status != 200) Left(s"lapi responded with ${response.status}: ${response.body.take(200)}")
+    else {
+      Try(Json.parse(response.body)).toOption match {
+        case Some(json: JsObject) if isDelta(json) => Right(json)
+        case _                                     => Left(s"lapi responded with something that is not a list of decisions: ${response.body.take(200)}")
+      }
+    }
+  }
+
+  private def isDelta(json: JsObject): Boolean = {
+    val lists = Seq("new", "deleted").flatMap(json.value.get)
+    (lists.nonEmpty || json.value.isEmpty) && lists.forall(list => list.isInstanceOf[JsArray] || list == JsNull)
   }
 
   private def decisions(json: JsValue, field: String, bouncer: CrowdSecBouncer): Seq[CrowdSecDecision] = {
@@ -113,12 +132,14 @@ class CrowdSecClient(http: ReputationHttpClient, registry: ReputationRegistry, l
   // push
   // ---------------------------------------------------------------------------------------------
 
+  private def maxPending(bouncer: CrowdSecBouncer): Int = bouncer.pushMaxBatch * 4
+
   /** Non-blocking, bounded: signals are buffered and flushed on a timer, never per request. */
   def enqueue(bouncer: CrowdSecBouncer, signal: CrowdSecSignal): Unit = {
     if (bouncer.pushUsable) {
       val queue = queues.getOrElseUpdate(bouncer.id, new AtomicReference[List[CrowdSecSignal]](List.empty))
       queue.updateAndGet { current =>
-        if (current.size >= bouncer.pushMaxBatch * 4) current else signal :: current
+        if (current.size >= maxPending(bouncer)) current else signal :: current
       }
       ()
     }
@@ -131,14 +152,24 @@ class CrowdSecClient(http: ReputationHttpClient, registry: ReputationRegistry, l
 
   def flush(bouncer: CrowdSecBouncer): Future[Either[String, Int]] = {
     val queue = queues.getOrElseUpdate(bouncer.id, new AtomicReference[List[CrowdSecSignal]](List.empty))
-    val batch = queue.getAndUpdate(current => current.drop(bouncer.pushMaxBatch)).take(bouncer.pushMaxBatch)
+    // the newest signal is the head of the queue: the oldest ones, that waited the most, go first
+    val batch = queue.getAndUpdate(current => current.dropRight(bouncer.pushMaxBatch)).takeRight(bouncer.pushMaxBatch)
     lastPush.put(bouncer.id, System.currentTimeMillis())
+
+    // back where it was, for the next push. When only the answer was lost, CrowdSec gets these alerts twice:
+    // nothing in them lets it tell, and an alert too many is better than one it never hears about
+    def retryLater(error: String): Either[String, Int] = {
+      queue.updateAndGet(current => (current ++ batch).takeRight(maxPending(bouncer)))
+      logger.warn(s"crowdsec '${bouncer.name}' (${bouncer.id}) $error, ${batch.size} detections wait for the next push")
+      Left(error)
+    }
+
     if (batch.isEmpty) Right(0).vfuture
     else {
       // one alert per distinct source, carrying the number of events observed for it
       val alerts = batch.groupBy(_.ip).toSeq.map { case (ip, signals) => alertJson(bouncer, ip, signals) }
       withToken(bouncer).flatMap {
-        case Left(error)  => Left(error).vfuture
+        case Left(error)  => retryLater(error).vfuture
         case Right(token) =>
           http
             .call(
@@ -158,11 +189,14 @@ class CrowdSecClient(http: ReputationHttpClient, registry: ReputationRegistry, l
                 // the token may have been revoked — drop it so the next flush logs in again
                 if (response.status == 401 || response.status == 403) tokens.remove(bouncer.id)
                 val error = s"alert push failed with ${response.status}: ${response.body.take(200)}"
-                logger.warn(s"crowdsec '${bouncer.name}' (${bouncer.id}) $error")
-                Left(error)
+                // the alerts themselves are wrong, and would be again
+                if (response.status == 400 || response.status == 422) {
+                  logger.warn(s"crowdsec '${bouncer.name}' (${bouncer.id}) $error, ${batch.size} detections dropped")
+                  Left(error)
+                } else retryLater(error)
               }
             }
-            .recover { case err: Throwable => Left(s"alert push failed: ${err.getMessage}") }
+            .recover { case err: Throwable => retryLater(s"alert push failed: ${err.getMessage}") }
       }
     }
   }

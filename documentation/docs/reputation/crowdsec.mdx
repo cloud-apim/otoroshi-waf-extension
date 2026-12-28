@@ -59,8 +59,9 @@ Initial sync done        Yes
 ```
 
 :::note A failed sync keeps the mirror
-A rejected key or an unreachable API surfaces as an error on the bouncer page; the decisions already
-held keep being enforced. The mirror is never emptied by a failure.
+A rejected key, an unreachable API or an answer that is not a list of decisions surfaces as an error on
+the bouncer page; the decisions already held keep being enforced. The mirror is never emptied by a
+failure.
 :::
 
 ## Reporting detections back
@@ -77,6 +78,11 @@ Off by default. Turning it on is what makes the integration two-way.
 | `push_with_decision` | `false` | See below |
 | `push_waf_detections` | `false` | Also report WAF and CRS rule matches |
 | `push_waf_monitored` | `false` | Include matches a WAF in monitoring mode let through |
+
+A push that fails keeps its alerts, which go first in the next one. Up to four times `push_max_batch`
+detections wait that way; past that, new ones are not kept until some have left. Only alerts the Local
+API finds wrong (`400`, `422`) are dropped. When the push went through but its answer was lost,
+CrowdSec receives those alerts twice.
 
 ### Signal or decision
 
