@@ -326,6 +326,7 @@ class FakeSharedStore extends com.cloud.apim.otoroshi.extensions.waf.security.Sh
   private val values = scala.collection.mutable.Map.empty[String, String]
   private def hash(k: String) = hashes.getOrElseUpdate(k, scala.collection.mutable.Map.empty)
   override def set(key: String, value: String, ttlMillis: Option[Long]) = { values.put(key, value); Future.successful(()) }
+  override def setnx(key: String, value: String, ttlMillis: Long)       = Future.successful(if (values.contains(key)) false else { values.put(key, value); true })
   override def hset(key: String, field: String, value: String)          = { hash(key).put(field, value); Future.successful(()) }
   override def hgetall(key: String)                                     = Future.successful(hash(key).toMap)
   override def hdel(key: String, fields: Seq[String])                   = { fields.foreach(hash(key).remove); Future.successful(()) }

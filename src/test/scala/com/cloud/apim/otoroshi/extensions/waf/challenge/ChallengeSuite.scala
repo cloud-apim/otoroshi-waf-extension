@@ -30,37 +30,48 @@ class PowSuite extends munit.FunSuite {
   }
 
   test("clearance survives a round trip") {
-    val c = Pow.Clearance(exp = 4102444800L, ip = Some("1.2.3.4"), ua = Some("curl"), score = 60)
+    val c = Pow.Clearance("p", exp = 4102444800L, ip = Some("1.2.3.4"), ua = Some("curl"), score = 60)
     val t = Pow.signClearance(c, "secret")
-    assertEquals(Pow.verifyClearance(t, "secret", Some("1.2.3.4"), Some("curl")), Some(c))
+    assertEquals(Pow.verifyClearance(t, "p", "secret", Some("1.2.3.4"), Some("curl")), Some(c))
   }
 
   test("a tampered or wrongly signed token is refused") {
-    val c = Pow.Clearance(4102444800L, None, None, 0)
+    val c = Pow.Clearance("p", 4102444800L, None, None, 0)
     val t = Pow.signClearance(c, "secret")
-    assertEquals(Pow.verifyClearance(t, "other-secret", None, None), None)
-    assertEquals(Pow.verifyClearance(t.dropRight(1) + "0", "secret", None, None), None)
-    assertEquals(Pow.verifyClearance("nonsense", "secret", None, None), None)
-    assertEquals(Pow.verifyClearance("", "secret", None, None), None)
+    assertEquals(Pow.verifyClearance(t, "p", "other-secret", None, None), None)
+    assertEquals(Pow.verifyClearance(t.dropRight(1) + "0", "p", "secret", None, None), None)
+    assertEquals(Pow.verifyClearance("nonsense", "p", "secret", None, None), None)
+    assertEquals(Pow.verifyClearance("", "p", "secret", None, None), None)
   }
 
   test("an expired token is refused") {
-    val c = Pow.Clearance(exp = 1000L, ip = None, ua = None, score = 0)
-    assertEquals(Pow.verifyClearance(Pow.signClearance(c, "s"), "s", None, None, now = 2000L), None)
-    assert(Pow.verifyClearance(Pow.signClearance(c, "s"), "s", None, None, now = 500L).isDefined)
+    val c = Pow.Clearance("p", exp = 1000L, ip = None, ua = None, score = 0)
+    assertEquals(Pow.verifyClearance(Pow.signClearance(c, "s"), "p", "s", None, None, now = 2000L), None)
+    assert(Pow.verifyClearance(Pow.signClearance(c, "s"), "p", "s", None, None, now = 500L).isDefined)
   }
 
   test("clearance is bound to the caller, so a solved token cannot be shared around") {
-    val c = Pow.Clearance(4102444800L, Some("1.2.3.4"), Some("firefox"), 0)
+    val c = Pow.Clearance("p", 4102444800L, Some("1.2.3.4"), Some("firefox"), 0)
     val t = Pow.signClearance(c, "s")
-    assertEquals(Pow.verifyClearance(t, "s", Some("9.9.9.9"), Some("firefox")), None, "another address")
-    assertEquals(Pow.verifyClearance(t, "s", Some("1.2.3.4"), Some("chrome")), None, "another user agent")
-    assert(Pow.verifyClearance(t, "s", Some("1.2.3.4"), Some("firefox")).isDefined)
+    assertEquals(Pow.verifyClearance(t, "p", "s", Some("9.9.9.9"), Some("firefox")), None, "another address")
+    assertEquals(Pow.verifyClearance(t, "p", "s", Some("1.2.3.4"), Some("chrome")), None, "another user agent")
+    assert(Pow.verifyClearance(t, "p", "s", Some("1.2.3.4"), Some("firefox")).isDefined)
   }
 
   test("an unbound token travels, which is what turning the binding off means") {
-    val t = Pow.signClearance(Pow.Clearance(4102444800L, None, None, 0), "s")
-    assert(Pow.verifyClearance(t, "s", Some("anything"), Some("anything")).isDefined)
+    val t = Pow.signClearance(Pow.Clearance("p", 4102444800L, None, None, 0), "s")
+    assert(Pow.verifyClearance(t, "p", "s", Some("anything"), Some("anything")).isDefined)
+  }
+
+  test("a clearance is only good for the provider that gave it, even when another shares its secret") {
+    val t = Pow.signClearance(Pow.Clearance("easy", 4102444800L, None, None, 0), "shared")
+    assert(Pow.verifyClearance(t, "easy", "shared", None, None).isDefined)
+    assertEquals(Pow.verifyClearance(t, "hard", "shared", None, None), None)
+  }
+
+  test("a token that names no provider is not a clearance") {
+    val payload = java.util.Base64.getUrlEncoder.withoutPadding().encodeToString("""{"exp":4102444800,"score":0}""".getBytes("UTF-8"))
+    assertEquals(Pow.verifyClearance(s"$payload.${Pow.hmacSha256(payload, "s")}", "p", "s", None, None), None)
   }
 
   test("difficulty scales with the score, and stays inside its bounds") {
@@ -112,6 +123,7 @@ class ChallengeServiceSuite extends munit.FunSuite {
     val result = await(svc.verify(provider, Json.obj("challenge" -> issued.id, "nonce" -> nonce), Some("1.2.3.4"), Some("ua")))
     assert(result.isRight, s"expected clearance, got $result")
     assertEquals(result.toOption.get.ip, Some("1.2.3.4"))
+    assertEquals(result.toOption.get.provider, "p")
   }
 
   test("a solution can only be used once — this is why challenges are stored") {
@@ -123,6 +135,31 @@ class ChallengeServiceSuite extends munit.FunSuite {
     val replay = await(svc.verify(provider, body, None, None))
     assert(replay.isLeft, "a replayed solution must be refused")
     assert(replay.left.exists(_.contains("expired")) || replay.left.exists(_.contains("unknown")))
+  }
+
+  test("one puzzle gives one clearance, even to answers that all read it before it is gone") {
+    // every answer reads the puzzle, then none goes on until all of them have
+    val readers = 8
+    val latch   = new java.util.concurrent.CountDownLatch(readers)
+    val store   = new InMemorySharedStateStore() {
+      override def get(key: String): Future[Option[String]] = {
+        val read = super.get(key)
+        Future(scala.concurrent.blocking { latch.countDown(); latch.await(5, java.util.concurrent.TimeUnit.SECONDS) }).flatMap(_ => read)
+      }
+    }
+    val svc     = new ChallengeService(store, refusingHttp, "challenges", Logger("test"))
+    val issued  = await(svc.issue(provider, 0))
+    val body    = Json.obj("challenge" -> issued.id, "nonce" -> solve(issued.id, 6))
+    val answers = await(Future.sequence((1 to readers).map(_ => svc.verify(provider, body, None, None))))
+    assertEquals(answers.count(_.isRight), 1)
+  }
+
+  test("a puzzle given by one provider is not an answer for another") {
+    val svc    = service()
+    val issued = await(svc.issue(provider, 0))
+    val body   = Json.obj("challenge" -> issued.id, "nonce" -> solve(issued.id, 6))
+    assert(await(svc.verify(provider.copy(id = "hard", difficultyFloor = 24), body, None, None)).isLeft)
+    assert(await(svc.verify(provider, body, None, None)).isRight, "and it is still good for its own")
   }
 
   test("a wrong nonce is refused") {

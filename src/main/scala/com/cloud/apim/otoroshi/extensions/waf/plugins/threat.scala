@@ -343,6 +343,7 @@ class CloudApimThreatResponse extends NgRequestTransformer {
       .flatMap { cookie =>
         Pow.verifyClearance(
           cookie.value,
+          provider.id,
           mod.challengeSecret(provider),
           Some(identity.ip),
           ctx.request.headers.get("User-Agent")
