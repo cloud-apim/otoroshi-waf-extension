@@ -174,6 +174,11 @@ class ThreatFeedStatus extends Component {
       rows.push(['Rejected lines', String(snapshot.rejected)]);
       rows.push(['Last refresh', reputationAgo(snapshot.fetched_at) + (snapshot.not_modified ? ' (not modified)' : '')]);
       if (snapshot.etag) rows.push(['ETag', snapshot.etag]);
+      if (snapshot.rolled_back_from)
+        rows.push([
+          'Rolled back',
+          'a list of ' + snapshot.rolled_back_from.entries + ' entries is kept out until the feed serves another one. Refresh now takes it back',
+        ]);
     } else {
       rows.push(['Status', 'never refreshed on this node yet']);
     }

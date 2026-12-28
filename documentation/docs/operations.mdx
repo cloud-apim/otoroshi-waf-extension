@@ -62,7 +62,7 @@ Poll `/extensions/cloud-apim/extensions/waf/reputation/_status` and alert on:
 
 | Condition | Means |
 |---|---|
-| `feeds[].snapshot.error != null` | That feed is stale on this node |
+| `feeds[].snapshot.error != null` | That feed is stale on this node. It is tried again within five minutes |
 | `feeds[].snapshot.fetched_at` older than ~3× its refresh interval | Refreshes are not completing |
 | `feeds[].snapshot.rejected` suddenly non-zero | The provider probably changed format |
 | `crowdsec[].store.last_error != null` | The Local API is unreachable or the key was rejected |
@@ -81,7 +81,7 @@ CrowdSec cursor: there is no shared state and nothing to coordinate, at the cost
 fetching each feed independently — so outbound requests scale with the number of nodes. Nodes
 stagger their first refresh by a random 5–25 seconds so a rolling restart does not hit every
 provider simultaneously. Snapshot rollback is per node and in memory; it survives a refresh, not a
-restart.
+restart: what was rolled back from stays out until the feed serves something else.
 
 **Everything that has to be shared is not.** Bans, the ledger, fail2ban counters, challenges, tuning
 candidates and learning windows all go through the shared state, and on a leader/worker cluster that

@@ -30,7 +30,9 @@ final case class AsnSnapshot(
     entries: Int,
     rejected: Int,
     fetchedAt: Long,
-    error: Option[String]
+    error: Option[String],
+    // the url that was asked, to tell when the database points at another one
+    url: String = ""
 ) {
   def json: JsValue = Json.obj(
     "entries"    -> entries,
@@ -42,10 +44,10 @@ final case class AsnSnapshot(
 
 object AsnSnapshot {
   def empty: AsnSnapshot = AsnSnapshot(IpRangeMap.empty[AsnRecord], 0, 0, 0L, None)
-  def failed(error: String, previous: Option[AsnSnapshot]): AsnSnapshot = previous match {
+  def failed(error: String, url: String, previous: Option[AsnSnapshot]): AsnSnapshot = previous match {
     // a failed refresh must not blind the classifier — keep the table we already have
-    case Some(prev) => prev.copy(error = Some(error), fetchedAt = System.currentTimeMillis())
-    case None       => AsnSnapshot(IpRangeMap.empty[AsnRecord], 0, 0, System.currentTimeMillis(), Some(error))
+    case Some(prev) => prev.copy(error = Some(error), fetchedAt = System.currentTimeMillis(), url = url)
+    case None       => AsnSnapshot(IpRangeMap.empty[AsnRecord], 0, 0, System.currentTimeMillis(), Some(error), url)
   }
 }
 
@@ -112,13 +114,13 @@ class AsnRefresher(
 
   def isDue(db: AsnDatabase, now: Long): Boolean = registry.asnSnapshot(db.id) match {
     case None       => true
-    case Some(snap) => now - snap.fetchedAt >= db.refreshInterval.toMillis
+    case Some(snap) => snap.url != db.url || RefreshSchedule.isDue(snap.fetchedAt, snap.error, db.refreshInterval, now)
   }
 
   def refresh(db: AsnDatabase): scala.concurrent.Future[AsnSnapshot] = {
     val previous = registry.asnSnapshot(db.id)
     if (!db.usable) {
-      val snapshot = AsnSnapshot.failed("database is disabled or has no url", previous)
+      val snapshot = AsnSnapshot.failed("database is disabled or has no url", db.url, previous)
       registry.putAsnSnapshot(db.id, snapshot)
       snapshot.vfuture
     } else {
@@ -126,14 +128,14 @@ class AsnRefresher(
         .call(HttpCall("GET", db.url, Seq.empty, None, db.timeout))
         .map { response =>
           val snapshot = if (response.status >= 400) {
-            AsnSnapshot.failed(s"asn table responded with ${response.status}", previous)
+            AsnSnapshot.failed(s"asn table responded with ${response.status}", db.url, previous)
           } else {
             AsnParser.decode(response.bodyBytes, db.gzip).flatMap(AsnParser.parse(db.format, _)) match {
-              case Left(error) => AsnSnapshot.failed(error, previous)
+              case Left(error) => AsnSnapshot.failed(error, db.url, previous)
               case Right(rows) =>
                 val capped = if (rows.size > db.maxEntries) rows.take(db.maxEntries) else rows
                 val built  = IpRangeMap.build(capped)
-                AsnSnapshot(built.map, built.accepted, built.rejected, System.currentTimeMillis(), None)
+                AsnSnapshot(built.map, built.accepted, built.rejected, System.currentTimeMillis(), None, db.url)
             }
           }
           registry.putAsnSnapshot(db.id, snapshot)
@@ -145,7 +147,7 @@ class AsnRefresher(
           snapshot
         }
         .recover { case err: Throwable =>
-          val snapshot = AsnSnapshot.failed(s"fetch failed: ${err.getMessage}", previous)
+          val snapshot = AsnSnapshot.failed(s"fetch failed: ${err.getMessage}", db.url, previous)
           registry.putAsnSnapshot(db.id, snapshot)
           logger.warn(s"asn database '${db.name}' fetch failed", err)
           snapshot

@@ -124,6 +124,11 @@ final class IpRangeSet private (
   def isEmpty: Boolean   = size == 0
   def nonEmpty: Boolean  = size > 0
 
+  /** Whether both cover the same addresses, however the lists they come from are written. */
+  def sameAs(other: IpRangeSet): Boolean =
+    v4Starts.sameElements(other.v4Starts) && v4Ends.sameElements(other.v4Ends) &&
+    v6Starts.sameElements(other.v6Starts) && v6Ends.sameElements(other.v6Ends)
+
   def contains(ip: String): Boolean = {
     IpParser.parseV4(ip) match {
       case Some(v) => containsV4(v)

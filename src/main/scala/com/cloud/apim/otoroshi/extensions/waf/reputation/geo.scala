@@ -251,15 +251,13 @@ class GeoRefresher(
     workDir: () => Path,
     retire: GeoSnapshot => Unit,
     logger: play.api.Logger,
-    retryIntervalMillis: Long = 5 * 60 * 1000L,
+    retryIntervalMillis: Long = RefreshSchedule.RetryMillis,
     maxRedirects: Int = 5
 )(using ec: ExecutionContext) {
 
   def isDue(db: GeoDatabase, now: Long): Boolean = registry.geoSnapshot(db.id) match {
     case None       => true
-    case Some(snap) =>
-      val wait = if (snap.error.isDefined) math.min(retryIntervalMillis, db.refreshInterval.toMillis) else db.refreshInterval.toMillis
-      now - snap.fetchedAt >= wait
+    case Some(snap) => RefreshSchedule.isDue(snap.fetchedAt, snap.error, db.refreshInterval, now, retryIntervalMillis)
   }
 
   def refresh(db: GeoDatabase): Future[GeoSnapshot] = {

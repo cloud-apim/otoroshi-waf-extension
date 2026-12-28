@@ -69,7 +69,8 @@ About 7 MB gzipped, roughly half a million routed networks. Indexed as a sorted 
 binary search, with the organisation records interned — so lookups cost the same as a feed lookup,
 and the table costs a few tens of megabytes of heap. Once a day is plenty; routing changes slowly.
 
-A failed refresh keeps the previous table, like every other source here.
+A failed refresh keeps the previous table, like every other source here, and is tried again five
+minutes later. A new `url` is read at once.
 
 ## How it reaches a request
 

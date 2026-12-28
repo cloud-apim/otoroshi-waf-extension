@@ -85,6 +85,8 @@ export function FeedsPage() {
               // a failed refresh keeps serving the last good snapshot, which is what stale means
               if (st.error && st.entries > 0) return <Badge kind="warning" title={st.error}>stale</Badge>;
               if (st.error) return <Badge kind="negative" title={st.error}>failed</Badge>;
+              if (st.rolled_back_from)
+                return <Badge kind="info" title="The list it was rolled back from is kept out until the feed serves another one. Refresh now takes it back">rolled back</Badge>;
               return <Badge kind="positive">loaded</Badge>;
             },
           },

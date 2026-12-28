@@ -20,16 +20,19 @@ class FeedRefresher(http: ReputationHttpClient, registry: ReputationRegistry, lo
 ) {
 
   def refresh(feed: ThreatFeed): Future[FeedSnapshot] = {
-    val previous = registry.snapshot(feed.id)
+    // read again once the answer is there: a rollback can come while the feed is being fetched
+    def previous = registry.snapshot(feed.id).map(_.readFrom(feed.url))
     if (!feed.usable) {
-      val snapshot = FeedSnapshot.failed(feed.id, "feed is disabled or has no url", previous)
+      val snapshot = FeedSnapshot.failed(feed, "feed is disabled or has no url", previous)
       registry.putSnapshot(snapshot)
       snapshot.vfuture
     } else {
-      // conditional request: most public lists change slowly, and 304 keeps both sides cheap
+      // conditional request: most public lists change slowly, and 304 keeps both sides cheap. After a rollback,
+      // the last content the feed served is the one rolled back from
+      val served      = previous.map(prev => prev.rolledBackFrom.getOrElse(prev))
       val conditional = Seq(
-        previous.flatMap(_.etag).map(v => "If-None-Match"     -> v),
-        previous.flatMap(_.lastModified).map(v => "If-Modified-Since" -> v)
+        served.flatMap(_.etag).map(v => "If-None-Match"     -> v),
+        served.flatMap(_.lastModified).map(v => "If-Modified-Since" -> v)
       ).flatten
       val headers     = (feed.headers.toSeq ++ conditional).filter(_._2.trim.nonEmpty)
 
@@ -40,24 +43,24 @@ class FeedRefresher(http: ReputationHttpClient, registry: ReputationRegistry, lo
             case 304                     =>
               previous match {
                 case Some(prev) => prev.copy(fetchedAt = System.currentTimeMillis(), notModified = true, error = None)
-                case None       => FeedSnapshot.failed(feed.id, "got 304 without a cached snapshot", None)
+                case None       => FeedSnapshot.failed(feed, "got 304 without a cached snapshot", None)
               }
             case status if status >= 400 =>
-              FeedSnapshot.failed(feed.id, s"feed responded with $status: ${response.body.take(200)}", previous)
+              FeedSnapshot.failed(feed, s"feed responded with $status: ${response.body.take(200)}", previous)
             case _                       =>
               FeedParser.parse(feed.format, feed.options, response.body) match {
-                case Left(error)    => FeedSnapshot.failed(feed.id, error, previous)
+                case Left(error)    => FeedSnapshot.failed(feed, error, previous)
                 case Right(entries) =>
                   val capped = if (entries.size > feed.maxEntries) entries.take(feed.maxEntries) else entries
                   val built  = IpRangeSet.build(capped)
                   if (built.accepted == 0 && capped.nonEmpty) {
                     FeedSnapshot.failed(
-                      feed.id,
+                      feed,
                       s"parsed ${capped.size} lines but none was a valid address or cidr — wrong format?",
                       previous
                     )
                   } else {
-                    FeedSnapshot(
+                    val fresh = FeedSnapshot(
                       feedId = feed.id,
                       ranges = built.set,
                       entries = built.accepted,
@@ -66,8 +69,16 @@ class FeedRefresher(http: ReputationHttpClient, registry: ReputationRegistry, lo
                       etag = response.header("ETag"),
                       lastModified = response.header("Last-Modified"),
                       notModified = false,
-                      error = None
+                      error = None,
+                      url = feed.url
                     )
+                    previous match {
+                      case Some(prev) if prev.rolledBackFrom.exists(_.ranges.sameAs(fresh.ranges)) =>
+                        prev.copy(fetchedAt = fresh.fetchedAt, notModified = true, error = None, rolledBackFrom = Some(fresh))
+                      // not every server answers 304: the same list again is not a new generation to roll back from
+                      case Some(prev) if prev.ranges.sameAs(fresh.ranges)                          => fresh.copy(notModified = true)
+                      case _                                                                       => fresh
+                    }
                   }
               }
           }
@@ -85,12 +96,12 @@ class FeedRefresher(http: ReputationHttpClient, registry: ReputationRegistry, lo
           snapshot
         }
         .andThen { case Failure(err) =>
-          val snapshot = FeedSnapshot.failed(feed.id, s"fetch failed: ${err.getMessage}", previous)
+          val snapshot = FeedSnapshot.failed(feed, s"fetch failed: ${err.getMessage}", previous)
           registry.putSnapshot(snapshot)
           logger.warn(s"threat feed '${feed.name}' (${feed.id}) fetch failed", err)
         }
         .recover { case err: Throwable =>
-          FeedSnapshot.failed(feed.id, s"fetch failed: ${err.getMessage}", previous)
+          FeedSnapshot.failed(feed, s"fetch failed: ${err.getMessage}", previous)
         }
     }
   }
@@ -98,7 +109,7 @@ class FeedRefresher(http: ReputationHttpClient, registry: ReputationRegistry, lo
   def isDue(feed: ThreatFeed, now: Long): Boolean = {
     registry.snapshot(feed.id) match {
       case None       => true
-      case Some(snap) => now - snap.fetchedAt >= feed.refreshInterval.toMillis
+      case Some(snap) => snap.url != feed.url || RefreshSchedule.isDue(snap.fetchedAt, snap.error, feed.refreshInterval, now)
     }
   }
 }
