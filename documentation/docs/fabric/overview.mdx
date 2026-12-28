@@ -58,7 +58,7 @@ cost of being wrong drops by an order of magnitude.
 | Source | Signal | Weight |
 |---|---|---|
 | [IP reputation](../reputation/how-it-works.mdx) (feeds, CrowdSec, ASN) | one per matching source | the source's own weight |
-| [WAF](../waf/configs.mdx) | `waf:match` when rules matched without a block decision, `waf:blocked` when the ruleset reached one — in monitoring too, with `contribute`, which the preset always sets | weighed by the policy: `waf_match_weight` 45, `waf_block_weight` 90 |
+| [WAF](../waf/configs.mdx) | `waf:match` when rules detected something without a block decision, `waf:blocked` when the ruleset reached one — in monitoring too, with `contribute`, which the preset always sets | weighed by the policy: `waf_match_weight` 45, `waf_block_weight` 90 |
 | [Bot guard](../bots/crawlers.mdx) | `bot:impersonator:<name>`, `bot:<category>:<name>` | 60 for a forged crawler, the rule's weight for a category |
 | [Honeypots](../bots/honeypots.mdx) | `honeypot:<path or token>` | 100 by default |
 | [Traffic guard](./traffic.mdx) | `traffic:route_surge`, `source_surge`, `consumer_surge`, `asn_surge` | 40 (30 for a network), more past twice and four times the threshold; a route's surge never more |

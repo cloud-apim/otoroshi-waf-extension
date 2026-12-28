@@ -92,9 +92,11 @@ security event says how long a request was really held, in `decision.held_ms`, a
 The score is additive and capped at 100. Most detectors publish their own weight, but the WAF is
 special: it publishes **two** verdicts, and the policy decides what each one is worth to the score.
 
-- a **match** (`waf:match`) — rules fired, but the engine stayed below its own anomaly threshold.
-  The weaker, false-positive-prone verdict. `waf_match_weight` defaults to **45**: a lone match is
-  recorded, not punished, and reaches a tier only when another detector corroborates it.
+- a **match** (`waf:match`) — rules detected something, but the engine stayed below its own anomaly
+  threshold. The weaker, false-positive-prone verdict. `waf_match_weight` defaults to **45**: a lone
+  match is recorded, not punished, and reaches a tier only when another detector corroborates it. The
+  setup and scoring rules of the Core Rule Set, which run on every request, are not matches, and
+  neither is a rule of yours that has no `msg`.
 - a **block** (`waf:blocked`) — the engine reached a deny. `waf_block_weight` defaults to **90**, so
   a block reaches a default ban tier on its own.
 
