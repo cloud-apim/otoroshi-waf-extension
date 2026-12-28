@@ -11,10 +11,11 @@ import scala.concurrent.Future
 /**
  * Who may call the extension's backoffice routes.
  *
- * Otoroshi hands a backoffice route every request that reaches the backoffice host, session or not:
- * the user is an `Option`, and `None` is a caller nobody logged in. So every route goes through here
- * when the extension declares it, rather than each handler remembering to check, and a route added
- * later is closed by default.
+ * Otoroshi redirects a caller nobody logged in to the login, before the route is called. The user it
+ * hands to a route is still an `Option`, and it has not always checked: before 18.0.0 a route got
+ * every request that reached the backoffice host. So every route goes through here when the extension
+ * declares it, rather than each handler remembering to check, and a route added later is closed by
+ * default.
  *
  * Reading needs a logged-in user. Anything else needs a super admin, unless the route is a
  * computation: it answers from what it is sent and from the installed state, writes nothing, and

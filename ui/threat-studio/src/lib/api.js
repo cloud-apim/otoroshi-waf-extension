@@ -1,4 +1,4 @@
-import { currentTenant } from './bootstrap';
+import { currentTenant, sessionEnded } from './bootstrap';
 
 export class ApiError extends Error {
   constructor(message, status, body) {
@@ -11,7 +11,7 @@ export class ApiError extends Error {
 function errorMessage(body, status) {
   if (!body) return `request failed with status ${status}`;
   if (typeof body === 'string') return body.substring(0, 300);
-  return body.error_description || body.message || body.error || JSON.stringify(body).substring(0, 300);
+  return body.error_description || body.message || body.error || body['Otoroshi-Error'] || JSON.stringify(body).substring(0, 300);
 }
 
 // every call goes through the backoffice session: the admin api is reached through `/bo/api/proxy`
@@ -22,12 +22,17 @@ export async function request(method, url, body, opts = {}) {
     'Otoroshi-Tenant': currentTenant(),
     ...(opts.headers || {}),
   };
-  const init = { method, headers, credentials: 'include', signal: opts.signal };
+  const init = { method, headers, credentials: 'include', redirect: 'manual', signal: opts.signal };
   if (body !== undefined) {
     headers['Content-Type'] = opts.contentType || 'application/json';
     init.body = typeof body === 'string' ? body : JSON.stringify(body);
   }
   const res = await fetch(url, init);
+  if (sessionEnded(res)) {
+    // the page itself is sent to the login
+    window.location.reload();
+    throw new ApiError('your session has ended', 401, null);
+  }
   if (opts.raw) return res;
   const text = await res.text();
   let parsed = null;
@@ -35,9 +40,6 @@ export async function request(method, url, body, opts = {}) {
     parsed = text ? JSON.parse(text) : null;
   } catch (e) {
     parsed = text;
-  }
-  if (res.status === 401) {
-    window.location.reload();
   }
   if (!res.ok) {
     throw new ApiError(errorMessage(parsed, res.status), res.status, parsed);
