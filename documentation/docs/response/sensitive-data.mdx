@@ -18,7 +18,7 @@ flags too much, since any sixteen digits look like a card.
 
 | Detector | Id | Checked by | Default |
 |---|---|---|---|
-| Payment card numbers | `card` | Issuer prefix and length (Visa, Mastercard, Amex, Discover, JCB, Diners, UnionPay, Maestro), then Luhn | `mask` |
+| Payment card numbers | `card` | Issuer prefix and length (Visa, Mastercard, Amex, Discover, JCB, Diners, UnionPay, Maestro), then Luhn. Written in one piece or in one of the usual groupings | `mask` |
 | IBANs | `iban` | The country's length, then the ISO 13616 mod 97 check | `mask` |
 | French social security numbers | `fr_nir` | The NIR key, Corsica's 2A and 2B included | `mask` |
 | US social security numbers | `us_ssn` | The dashed form, areas and groups never issued left out | `mask` |
@@ -28,6 +28,12 @@ flags too much, since any sixteen digits look like a card.
 | LLM provider keys | `llm_key` | OpenAI and Anthropic API keys | `mask` |
 | JSON Web Tokens | `jwt` | A header that decodes and names its algorithm | `log` |
 | Email addresses in bulk | `email_bulk` | Distinct addresses in one response, past a threshold | `log` |
+
+A value has to stand on its own. Digits next to a letter, as in a hash, or after a decimal point are
+no card number, and neither are digits in groups no card is written in, like the coordinates of a
+drawing. The price is that `VISA4111111111111111` or `41111111 11111111` is not seen as a card. An
+expiry date or a code after a card does not hide it, and an escape sequence (`\n` in a JSON string,
+`%3D` in a URL) separates a value from what comes before it.
 
 A JWT is only reported by default: a login or token endpoint returns one on purpose, and masking it
 there breaks every client. One email address is a profile, a thousand are an export, so addresses
@@ -57,9 +63,10 @@ a private key                       → its BEGIN and END lines, * in between
 ```
 
 Quotes, brackets, separators, escape sequences (`\n`, `A`) and character references (`&amp;`)
-are never touched, so a JSON, XML or HTML response stays well-formed. A card written as a bare JSON
+are never touched, so a JSON, XML or HTML response stays well-formed. A value written as a bare JSON
 number is masked with zeros instead, which leaves a number where a number was expected:
-`4111000000001111`.
+`4111000000001111` for a card. JSON has no number that starts with a zero, so a French social
+security number written that way keeps its first digit: `100000000008946`.
 
 Because nothing changes length, a response that declared its `Content-Length` keeps it. Headers
 that describe the original bytes (`Content-MD5`, `Digest`, `Content-Digest`, `Repr-Digest`) are
