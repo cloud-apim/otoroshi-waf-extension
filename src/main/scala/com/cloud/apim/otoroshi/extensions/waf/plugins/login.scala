@@ -20,7 +20,8 @@ import scala.util.{Failure, Success, Try}
  *
  * `login_paths` are exact paths, or prefixes ending in `*`; empty means every request of the route
  * with one of `methods`. A login failed when its status is one of `failure_statuses`, or, for an
- * application that answers `200` either way, when its body contains `failure_marker`. Routes that
+ * application that answers `200` either way, when its body contains `failure_marker`. Any other error
+ * status says nothing about the credentials: neither a failure nor a success. Routes that
  * share an account base share counters through `realm`.
  */
 final case class CloudApimLoginGuardConfig(
@@ -288,6 +289,8 @@ class CloudApimLoginGuard extends NgRequestTransformer {
         def settle(failed: Boolean): Unit = {
           val done =
             if (failed) mod.logins.failed(attempt.realm, attempt.source, attempt.account, cfg.windowMillis)
+            // any other error is about the application, not about the credentials: down, throttling, not there
+            else if (response.status >= 400) Future.unit
             else
               mod.logins.state(attempt.realm, attempt.source, attempt.account, cfg.windowMillis).map { state =>
                 if (cfg.takeoverAccounts > 0 && state.sourceAccounts >= cfg.takeoverAccounts) takeover(mod, ctx, cfg, attempt, state)
