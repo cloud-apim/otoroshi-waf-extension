@@ -44,6 +44,62 @@ class SensitiveDataSuite extends munit.FunSuite {
     assertEquals(found("41111111111111111111", Detectors.Card), 0, "twenty digits")
   }
 
+  test("digits inside a hash, a decimal number or the coordinates of a drawing are no card") {
+    Seq(
+      "9f86d081884c7d659a4111111111111111eaa0c55ad015",
+      "4111111111111111ab2f",
+      "2f0a4111111111111111",
+      "a3bb189e-4111-1111-1111-1111bf7d3c21",
+      "0.4111111111111111",
+      "opacity:.4111111111111111",
+      "M12.4111111111111111,7.5",
+      "M10-.4111111111111111",
+      "4111111111111111.25",
+      "M411 111 111 111 111 1L4 5",
+      "41 11 11 11 11 11 11 11",
+      "4 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1"
+    ).foreach(v => assertEquals(found(v, Detectors.Card), 0, v))
+  }
+
+  test("a card is found next to what usually surrounds one") {
+    Seq(
+      "(4111111111111111)",
+      "pan=4111111111111111&cvv=123",
+      "Card No.4111111111111111",
+      "paid with 4111111111111111.",
+      "paid with 4111111111111111.\nThanks",
+      "4111111111111111.0",
+      "1,4111111111111111,12/26",
+      "7 4111 1111 1111 1111",
+      "pan%3D4111111111111111%26cvv%3D123",
+      "%B4111111111111111^DOE/JANE^26122010000000000000?",
+      ";4111111111111111=26122010000000000000?",
+      "4111111111111111D26122010000000000000F"
+    ).foreach(v => assertEquals(found(v, Detectors.Card), 1, v))
+  }
+
+  test("a card is found however it is usually grouped") {
+    Seq(
+      "3782 822463 10005",
+      "3782 8224 6310 005",
+      "3056 930902 5904",
+      "4222 222 222 222",
+      "5018 0000 00015",
+      "621234 5678901234569",
+      "6212 3456 7890 1234 569",
+      "6212-3456-7890-1234-569"
+    ).foreach(v => assertEquals(found(s"x $v y", Detectors.Card), 1, v))
+  }
+
+  test("a card followed by its expiry date or its code is found") {
+    assertEquals(masked("4111 1111 1111 1111 12/26")._1, "4111 **** **** 1111 12/26")
+    assertEquals(masked("4111-1111-1111-1111-12-26")._1, "4111-****-****-1111-12-26")
+    assertEquals(masked("4111 1111 1111 1111-12/26")._1, "4111 **** **** 1111-12/26")
+    assertEquals(masked("4111111111111111 12/26 123")._1, "4111********1111 12/26 123")
+    assertEquals(masked("3782 822463 10005 12/26")._1, "3782 ****** *0005 12/26")
+    assertEquals(masked("4111 1111 1111 1111 12 5555 5555 5555 4444 01")._1, "4111 **** **** 1111 12 5555 **** **** 4444 01")
+  }
+
   test("a card written as a bare JSON number is masked with zeros, and the JSON still parses") {
     val (out, _) = masked("""{"n":4111111111111111,"m":[5555555555554444]}""")
     assertEquals(out, """{"n":4111000000001111,"m":[5555000000004444]}""")
@@ -75,6 +131,11 @@ class SensitiveDataSuite extends munit.FunSuite {
     assertEquals(found("1 85 05 2A 006 084 35", Detectors.FrenchNir), 1)
     assertEquals(found("1 85 05 2B 006 084 62", Detectors.FrenchNir), 1)
     assertEquals(found("184127645108947", Detectors.FrenchNir), 0, "wrong key")
+  }
+
+  test("the decimals of a number are no NIR") {
+    assertEquals(found("0.184127645108946", Detectors.FrenchNir), 0)
+    assertEquals(found("NIR no.184127645108946", Detectors.FrenchNir), 1)
   }
 
   test("a US SSN is masked to its last four, and numbers never issued are left alone") {
@@ -159,6 +220,91 @@ class SensitiveDataSuite extends munit.FunSuite {
     assertEquals(xml, "<key>-----BEGIN PRIVATE KEY-----&#10;************&#10;-----END PRIVATE KEY-----</key>")
   }
 
+  // one real value for each detector that can mask
+  private val values: Seq[(Detector, String)] = Seq(
+    Detectors.Card         -> "4111111111111111",
+    Detectors.Card         -> "4111 1111 1111 1111",
+    Detectors.Iban         -> "FR7630006000011234567890189",
+    Detectors.Iban         -> "DE89 3704 0044 0532 0130 00",
+    Detectors.FrenchNir    -> "184127645108946",
+    Detectors.FrenchNir    -> "1 85 05 2A 006 084 35",
+    Detectors.UsSsn        -> "123-45-6789",
+    Detectors.PrivateKey   -> """-----BEGIN PRIVATE KEY-----\nMIIEvQIBADAN\n-----END PRIVATE KEY-----""",
+    Detectors.CloudKey     -> ("AKIA" + "IOSFODNN7EXAMPLE"),
+    Detectors.ServiceToken -> ("ghp_" + "a" * 36),
+    Detectors.LlmKey       -> ("sk-ant-" + "api03-" + "c" * 95),
+    Detectors.Jwt          -> jwt
+  )
+
+  // built from its parts, for no tool to turn it into the character it stands for
+  private def unicode(hex: String): String = "\\" + "u" + hex
+
+  private val escapes = Seq("\\n", "\\r", "\\t", "\\b", "\\f", "\\\"", "\\/", unicode("0020"), unicode("00e9"), unicode("00E9"))
+
+  test("a value right after an escape sequence is found, and its document still parses") {
+    for ((detector, value) <- values; escape <- escapes ++ Seq("%20", "%3D", "%0a", "\\\\n")) {
+      val body     = s"""{"text":"seen$escape$value$escape","n":1}"""
+      val (out, s) = masked(body)
+      assertEquals(s.hits.map(h => h.detector -> h.count), Seq(detector -> 1), body)
+      assertNotEquals(out, body)
+      assertEquals(out.take(body.indexOf(value)), body.take(body.indexOf(value)), "what comes before the value is left as it is")
+      assertEquals((Json.parse(out) \ "n").as[Int], 1, out)
+    }
+  }
+
+  test("a letter that ends no escape sequence is part of the word") {
+    (values.filter(_._1 != Detectors.PrivateKey).filter(_._1 != Detectors.UsSsn)).foreach { case (detector, value) =>
+      Seq("n", "u0020", "3D", unicode("00g9")).foreach(before => assertEquals(found(before + value, detector), 0, before + value))
+    }
+  }
+
+  test("an address is the same one after an escape sequence") {
+    val body = s"""["bob@example.com","\\nbob@example.com","${unicode("003c")}bob@example.com","\\\\nbob@example.com"]"""
+    assertEquals(masked(body, rules(Detectors.EmailBulk -> DlpAction.Log), threshold = 1)._2.hits.map(_.count), Seq(1))
+  }
+
+  test("a NIR written as a bare JSON number keeps its first digit, and the JSON still parses") {
+    val (out, _) = masked("""{"n":184127645108946,"m":[285057800608441]}""")
+    assertEquals(out, """{"n":100000000008946,"m":[200000000008441]}""")
+    Json.parse(out)
+  }
+
+  test("a number that is masked stays a number JSON can read, with its sign, its decimals and wherever it is written") {
+    for {
+      value  <- Seq("4111111111111111", "378282246310005", "4222222222222", "6212345678901234569", "184127645108946", "285057800608441")
+      number <- Seq(value, s"-$value", s"$value.0", s"$value.00", s"-$value.0", s"$value.5", s"$value.5e3", s"${value}e3", s"0.$value", s"-0.$value", s"12.$value")
+      around <- Seq[String => String](
+                  n => n,
+                  n => s" \n$n\n",
+                  n => s"""{"n":$n}""",
+                  n => s"""{"n" : $n , "m":1}""",
+                  n => s"""[$n]""",
+                  n => s"""[1,$n,$n,2]""",
+                  n => s"""[\n${" " * 40}$n,\n${" " * 40}$n\n${" " * 40}]"""
+                )
+    } {
+      val body     = around(number)
+      val (out, s) = masked(body)
+      assertEquals(out.length, body.length)
+      Json.parse(out)
+      if (number.stripPrefix("-").stripSuffix("0").stripSuffix("0").stripSuffix(".") == value) assert(s.masked > 0 && !out.contains(value), out)
+    }
+  }
+
+  test("a private key that runs over the rest of a JSON document leaves it readable") {
+    Seq(
+      """{"key":"-----BEGIN PRIVATE KEY-----\nMIIEvQIBADAN","n":-12.5e3,"b":true,"c":[false, null , 7],"d":"x"}""",
+      """{"header":"-----BEGIN PRIVATE KEY-----","n":1,"ok":true,"key":"MIIEvQIBADAN","footer":"-----END PRIVATE KEY-----"}""",
+      """["-----BEGIN PRIVATE KEY-----","MIIEvQIBADAN","-----END PRIVATE KEY-----"]"""
+    ).foreach { body =>
+      val (out, _) = masked(body)
+      assert(!out.contains("MIIE"), out)
+      Json.parse(out)
+    }
+    val lines = "-----BEGIN PRIVATE KEY-----,MIIEvQIBADAN,-----END PRIVATE KEY-----"
+    assert(!masked(lines)._1.contains("MIIE"), "a line of the key between two commas is no JSON literal")
+  }
+
   test("a masked body keeps its length, its non-ASCII text and its validity") {
     val body     = s"""{"name":"Zoé Müller","iban":"FR7630006000011234567890189","pan":"4111 1111 1111 1111","jwt":"$jwt"}"""
     val (out, _) = masked(body)
@@ -188,6 +334,64 @@ class SensitiveDataSuite extends munit.FunSuite {
       assertEquals(scanner.hits.map(h => h.detector -> h.count), whole._2.hits.map(h => h.detector -> h.count), s"chunks of $size")
     }
     assertEquals(whole._2.hits.map(h => h.detector.id -> h.count).toMap, Map("card" -> 40, "iban" -> 40, "us_ssn" -> 40, "cloud_key" -> 40))
+  }
+
+  test("a body cut at any place of a value, or of what surrounds it, is read as a whole one") {
+    val samples = values.map(_._2) ++ Seq(
+      "4111 1111 1111 1111 12/26",
+      "4111111111111111.25",
+      "4111111111111111ab",
+      "0.4111111111111111",
+      "%B4111111111111111^DOE",
+      "4111111111111111D26122010000"
+    )
+    for {
+      detector <- Detectors.all.filterNot(_.volume)
+      sample   <- samples
+      body     <- Seq(
+                    s"""["${unicode("0020")}$sample"]""",
+                    s"""["\\n$sample"]""",
+                    s"""["ab$sample"]""",
+                    s"""[\n                    $sample\n]""",
+                    s"""[0,-$sample]""",
+                    sample
+                  )
+    } {
+      val rs        = rules(detector -> DlpAction.Mask)
+      val window    = new SensitiveScanner(rs, rewrite = true, 50).window
+      val padded    = ByteString(body + " " * (window + 50))
+      val (all, ws) = masked(padded.utf8String, rs)
+      // what is emitted first ends `window` bytes before the first chunk does
+      (0 to body.length + 1).foreach { cut =>
+        val s   = new SensitiveScanner(rs, rewrite = true, 50)
+        val out = s.push(padded.take(cut + window)) ++ s.push(padded.drop(cut + window)) ++ s.finish()
+        assertEquals(out.utf8String.trim, all.trim, s"${detector.id}, cut at $cut")
+        assertEquals(s.hits, ws.hits, s"${detector.id}, cut at $cut")
+      }
+    }
+  }
+
+  test("a card is found after a value that was masked in the chunk before") {
+    val rs     = rules(Detectors.CloudKey -> DlpAction.Mask, Detectors.Card -> DlpAction.Mask)
+    val body   = ByteString("AKIA" + "IOSFODNN7EXAMPLE.4111111111111111" + " " * 150)
+    val window = new SensitiveScanner(rs, rewrite = true, 50).window
+    (0 to 40).foreach { cut =>
+      val s = new SensitiveScanner(rs, rewrite = true, 50)
+      s.push(body.take(cut + window)) ++ s.push(body.drop(cut + window)) ++ s.finish()
+      assertEquals(s.hits.map(h => h.detector.id -> h.count).toMap, Map("cloud_key" -> 1, "card" -> 1), s"cut at $cut")
+    }
+  }
+
+  test("a number stays one when what is in hand ends before it does") {
+    val rs = rules(Detectors.FrenchNir -> DlpAction.Mask)
+    (1 to 20).foreach { decimals =>
+      val body = s"""{"n":184127645108946.${"1" * decimals}E-5,"m":1}""" + " " * 40
+      (1 to 60).foreach { size =>
+        val s   = new SensitiveScanner(rs, rewrite = true, 50)
+        val out = ByteString(body).grouped(size).map(s.push).foldLeft(ByteString.empty)(_ ++ _) ++ s.finish()
+        Json.parse(out.utf8String)
+      }
+    }
   }
 
   test("nothing past the window is held back") {

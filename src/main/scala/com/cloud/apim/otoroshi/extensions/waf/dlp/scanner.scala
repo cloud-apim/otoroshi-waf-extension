@@ -42,6 +42,8 @@ final class SensitiveScanner(rules: Seq[(Detector, DlpAction)], rewrite: Boolean
 
   private var before                    = ByteString.empty
   private var carry                     = ByteString.empty
+  // the last thing emitted that is not a blank, or -1: what a number comes after, behind any indentation
+  private var previous                  = -1
   private val counts                    = mutable.LinkedHashMap.empty[Detector, Int]
   // distinct addresses, up to a bound: past it the count is a lower bound, which is all a report needs
   private val addresses                 = mutable.HashSet.empty[String]
@@ -91,6 +93,9 @@ final class SensitiveScanner(rules: Seq[(Detector, DlpAction)], rewrite: Boolean
         val origin = emitted - base
         active.foreach { case (detector, action) => find(detector, action, text, bytes, base, cut, origin) }
         emitted += cut - base
+        var solid  = cut - 1
+        while (solid >= base && Masking.blank(bytes(solid))) solid -= 1
+        if (solid >= base) previous = bytes(solid) & 0xff
         val out    = ByteString.fromArray(bytes, base, cut - base)
         carry = ByteString.fromArray(bytes, cut, total - cut)
         before = ByteString.fromArray(bytes, math.max(0, cut - lookbehind), math.min(lookbehind, cut))
@@ -132,7 +137,7 @@ final class SensitiveScanner(rules: Seq[(Detector, DlpAction)], rewrite: Boolean
       counts.update(detector, counts.getOrElse(detector, 0) + 1)
       action match {
         case DlpAction.Mask if rewrite                   =>
-          Masking(bytes, span)
+          Masking(bytes, span, previous)
           maskedCount += 1
         case DlpAction.Block if blockedBy.isEmpty        => blockedBy = Some(detector)
         case _                                           => ()
