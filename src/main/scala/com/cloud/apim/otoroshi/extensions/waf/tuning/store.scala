@@ -136,6 +136,7 @@ class TuningStore(
    */
   def recordAll(
       events: Seq[MatchEvent],
+      inputOf: MatchEvent => Option[MatchedInput],
       configRef: String,
       routeId: Option[String],
       routeName: Option[String],
@@ -144,7 +145,8 @@ class TuningStore(
       blocked: Boolean
   ): Unit = {
     events.foreach { evt =>
-      val target = MatchedTarget.fromLogs(evt.logs)
+      val input  = inputOf(evt)
+      val target = input.map(_.target)
       evt.ruleId.foreach { rid =>
         if (target.exists(_.excludable)) {
           record(
@@ -158,7 +160,7 @@ class TuningStore(
               msg = evt.msg.filter(_ != "--"),
               phase = evt.phase,
               target = target,
-              matchedValue = MatchedTarget.valueFromLogs(evt.logs),
+              matchedValue = input.flatMap(_.value),
               method = method,
               path = path,
               blocked = blocked

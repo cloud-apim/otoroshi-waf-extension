@@ -1,8 +1,9 @@
 package com.cloud.apim.otoroshi.extensions.waf.rules
 
 import com.cloud.apim.otoroshi.extensions.waf.entities.ComposedRules
+import com.cloud.apim.otoroshi.extensions.waf.tuning.{MatchedInput, MatchedInputs}
 import com.cloud.apim.seclang.impl.engine.SecLangEngine
-import com.cloud.apim.seclang.model.{EngineResult, RequestContext}
+import com.cloud.apim.seclang.model.{EngineResult, MatchEvent, RequestContext}
 
 import scala.collection.concurrent.TrieMap
 import scala.util.Try
@@ -20,8 +21,13 @@ final class SharedWafEngine(engine: SecLangEngine) {
 
 /** One exchange's view of a shared engine: its request and response halves share a TX, nothing else does. */
 final class WafExchange(engine: SecLangEngine) {
-  private val tx = new TrieMap[String, String]()
-  def evaluate(ctx: RequestContext, phases: List[Int]): EngineResult = engine.evaluate(ctx, phases, Some(tx))
+  private val tx     = new TrieMap[String, String]()
+  private val inputs = new MatchedInputs(tx)
+
+  def evaluate(ctx: RequestContext, phases: List[Int]): EngineResult = inputs.listen(engine.evaluate(ctx, phases, Some(tx)))
+
+  /** What one of the matches of this exchange was on, as the engine names it. */
+  def inputOf(event: MatchEvent): Option[MatchedInput] = inputs.of(event.logs)
 }
 
 /**

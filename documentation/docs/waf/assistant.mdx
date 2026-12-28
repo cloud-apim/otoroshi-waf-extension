@@ -134,6 +134,11 @@ node reaches the page. That needs the shared state to actually span the cluster 
 Otoroshi it requires a dedicated redis, and the page says so when it does not have one. See
 [what a complete deployment needs](../architecture.mdx).
 
+The input comes from the engine, and the log line only tells that the rule prints it: what a caller
+writes in a value does not name another parameter. A parameter whose name could not be written in a
+rule as it is (a comma, a quote, a space…) keeps the options on the whole rule, and nothing is
+recommended for it.
+
 Only matches naming an input a rule can be excluded from are kept, so the anomaly-score and
 correlation rules that fire on every match do not fill the list with entries nobody can act on.
 

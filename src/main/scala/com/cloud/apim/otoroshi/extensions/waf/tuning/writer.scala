@@ -48,9 +48,9 @@ object ExclusionWriter {
       rs.metadata.get(ConfigKey).contains(config.id) && rs.metadata.get(ManagedKey).contains(placement.name)
     }
 
-  /** A single `#` line cannot be escaped out of, so the text is flattened onto one. */
+  /** A single `#` line cannot be escaped out of, so the text is flattened onto one, and does not continue on the next. */
   private def comment(text: String): String =
-    "# " + text.replace("\r", " ").replace("\n", " ").take(300)
+    "# " + text.map(c => if (Character.isISOControl(c) || c == '\u2028' || c == '\u2029') ' ' else c).take(300).reverse.dropWhile(_ == '\\').reverse
 
   /**
    * The exclusion, with why it exists written next to it.
