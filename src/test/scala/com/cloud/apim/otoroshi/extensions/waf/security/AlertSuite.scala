@@ -184,6 +184,32 @@ class AlertSuite extends munit.FunSuite {
     assertEquals((content \ "actions" \ 0 \ "url").as[String], "https://otoroshi.example.com/bo")
   }
 
+  test("what a caller sent is text in a chat message, not a link nor a mention") {
+    val name = "<!channel> <https://evil.example.com|open the console> & [here](https://evil.example.com).png"
+    val odd  = sample.copy(title = s"Upload $name", summary = s"$name refused", facts = Seq("File" -> name), ruleName = name, node = "<node>")
+
+    val slack = AlertPayloads.slack(odd)
+    val texts = (slack \ "text").as[String] +: (slack \ "blocks").as[Seq[JsObject]].flatMap { b =>
+      (b \ "text").asOpt[JsObject].toSeq ++ (b \ "fields").asOpt[Seq[JsObject]].getOrElse(Seq.empty) ++ (b \ "elements").asOpt[Seq[JsObject]].getOrElse(Seq.empty)
+    }.filter(t => (t \ "type").as[String] == "mrkdwn").map { t =>
+      assert((t \ "verbatim").as[Boolean], "or Slack links the addresses it finds")
+      (t \ "text").as[String]
+    }
+    assertEquals(texts.size, 4)
+    val console = " · <https://otoroshi.example.com/bo|open the console>"
+    texts.foreach(t => assert(!t.stripSuffix(console).exists(c => c == '<' || c == '>'), t))
+    assert(texts(1).startsWith("&lt;!channel&gt; &lt;https://evil.example.com|open the console&gt; &amp; "), texts(1))
+
+    val card = (AlertPayloads.teams(odd) \ "attachments" \ 0 \ "content" \ "body").as[Seq[JsObject]]
+    val said = card.flatMap(b => (b \ "text").asOpt[String]) ++ (card.last \ "facts" \\ "value").map(_.as[String])
+    assertEquals(said.count(_.contains("\\[here\\](")), 4)
+  }
+
+  test("a long text is cut between two characters, not inside one that is escaped") {
+    val summary = (AlertPayloads.slack(sample.copy(summary = "&" * 2000)) \ "blocks" \ 1 \ "text" \ "text").as[String]
+    assertEquals(summary, "&amp;" * 580)
+  }
+
   test("PagerDuty gets an Events API v2 trigger, deduplicated on the alert key") {
     val p = AlertPayloads.pagerduty(sample, "R0UT1NGK3Y")
     assertEquals((p \ "routing_key").as[String], "R0UT1NGK3Y")
