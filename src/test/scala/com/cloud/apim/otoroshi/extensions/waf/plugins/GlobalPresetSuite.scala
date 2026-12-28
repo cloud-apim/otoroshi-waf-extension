@@ -1,5 +1,6 @@
 package otoroshi_plugins.com.cloud.apim.otoroshi.extensions.waf.plugins
 
+import com.cloud.apim.otoroshi.extensions.waf.security.{ClientIdentity, ThreatBus, ThreatSignal}
 import otoroshi.env.Env
 import otoroshi.next.models.{NgPluginInstance, NgPlugins, NgRoute}
 import otoroshi.next.plugins.api.NgPluginHelper
@@ -217,6 +218,28 @@ class GlobalPresetSuite extends munit.FunSuite {
       "a slot that is present but switched off protects nothing, so it does not hold the table back"
     )
     assert(expand(config, carrying("cp:otoroshi.next.plugins.ApikeyCalls")).nonEmpty, "unrelated plugins do not count")
+  }
+
+  test("the plugins of a plan are read as the ones of a route, a disabled slot left out") {
+    def slot(enabled: Boolean) = NgPluginInstance(NgPluginHelper.pluginId[CloudApimSecuritySuitePreset], enabled = enabled)
+    assert(CloudApimSecuritySuiteGlobalPresetConfig.carriesOwnProtection(NgPlugins(Seq(slot(enabled = true)))))
+    assert(!CloudApimSecuritySuiteGlobalPresetConfig.carriesOwnProtection(NgPlugins(Seq(slot(enabled = false)))))
+    assert(!CloudApimSecuritySuiteGlobalPresetConfig.carriesOwnProtection(NgPlugins(Seq.empty)))
+  }
+
+  test("a detector that ran for the table and for the plan counts once, with what it said last") {
+    val attrs  = otoroshi.utils.TypedMap.empty
+    val caller = ClientIdentity(ip = "203.0.113.7")
+    def signal(source: String, tag: String, w: Int) = ThreatSignal(source = source, kind = "bot", weight = w, tag = tag)
+    ThreatBus.dropRepeated(attrs)
+    assertEquals(ThreatBus.current(attrs), None)
+    ThreatBus.contributeAll(attrs, caller, Seq(signal("bots", "bot:ai:gptbot", 10), signal("reputation.feed", "feed:a", 30)))
+    ThreatBus.contributeAll(attrs, caller, Seq(signal("bots", "bot:ai:gptbot", 20), signal("reputation.feed", "feed:b", 30)))
+    ThreatBus.dropRepeated(attrs)
+    assertEquals(
+      ThreatBus.current(attrs).get.signals.map(s => (s.tag, s.weight)),
+      List(("feed:a", 30), ("bot:ai:gptbot", 20), ("feed:b", 30))
+    )
   }
 
   test("the stand-down can be switched off, and the table then wins") {
