@@ -1,6 +1,6 @@
 package otoroshi_plugins.com.cloud.apim.otoroshi.extensions.waf.plugins
 
-import com.cloud.apim.otoroshi.extensions.waf.body.{BodyEncoding, BodyPrefix, BodyReader, DecodedBody, DecompressionBreach, ResponseBody}
+import com.cloud.apim.otoroshi.extensions.waf.body.{BodyEncoding, BodyPrefix, BodyReader, DecodedBody, DecompressionBreach, ParsedBody, ResponseBody}
 import com.cloud.apim.otoroshi.extensions.waf.entities.CloudApimWafConfig
 import com.cloud.apim.otoroshi.extensions.waf.security.{ClientIdentity, SecurityModule, ThreatAction, ThreatBus, ThreatDecision, ThreatPolicy, ThreatSignal}
 import com.cloud.apim.otoroshi.extensions.waf.rules.{RuleCatalog, SharedWafEngine, WafExchange}
@@ -279,7 +279,7 @@ object RequestContextBuilder {
   }
 
   def request(req: RequestHeader, request: NgPluginHttpRequest, body: Option[ByteString], route: Option[NgRoute] = None)(using env: Env): RequestContext = {
-    RequestContext(
+    ParsedBody.withoutMark(RequestContext(
       method = request.method.toUpperCase,
       uri = req.uri,
       headers = com.cloud.apim.seclang.model.Headers(req.headers.toMap.view.mapValues(_.toList).toMap),
@@ -294,7 +294,7 @@ object RequestContextBuilder {
       protocol = req.version.toLowerCase,
       secure = req.theSecured,
       variables = routeVariables(route)
-    )
+    ))
   }
   def response(req: RequestHeader, response: NgPluginHttpResponse, body: Option[ByteString], route: Option[NgRoute] = None)(using env: Env): RequestContext = {
     RequestContext(
@@ -603,16 +603,19 @@ class CloudApimWaf extends NgRequestTransformer {
             // a body cut on its way, past the inspected head, for what it decompressed to
             def cut(breach: DecompressionBreach): Unit =
               CloudApimWafTrailEvent(None, List.empty, payload, Some(ctx.route), config.block, truncated = true, oversizeRejected = true, rejectedReason = Some(breach.reason)).toAnalytics()
-            def inspect(body: RequestBodies.Read): Future[Either[Result, NgPluginHttpRequest]] =
+            def inspect(body: RequestBodies.Read, said: Boolean = false): Future[Either[Result, NgPluginHttpRequest]] = {
+              val context = RequestContextBuilder.request(ctx.request, ctx.otoroshiRequest, Some(body.bytes), Some(ctx.route))
               if (body.truncated && config.rejectsOversizeBody) {
                 // nothing inspected it, and the policy says an uninspected body does not go through
                 body.discard()
                 triggerFail2Ban(ctx.attrs, 413)
                 CloudApimWafTrailEvent(None, List.empty, payload, Some(ctx.route), config.block, truncated = true, oversizeRejected = true).toAnalytics()
                 deny(413).map(Left.apply)
+              } else if (!said && config.rejectsUndecodableBody && ParsedBody.unread(context, body.truncated)) {
+                unreadable(400, "unparsable_body", body.truncated, body.discard)(inspect(body, said = true))
               } else {
                 val res = env.metrics.withTimer("cloud_apim.plugins.waf.evaluation.request") {
-                  engine.evaluate(RequestContextBuilder.request(ctx.request, ctx.otoroshiRequest, Some(body.bytes), Some(ctx.route)), List(1, 2, 5))
+                  engine.evaluate(context, List(1, 2, 5))
                 }
                 CloudApimWafFabric.contribute(ctx.attrs, ctx.request, res, ref)
                 act(
@@ -622,18 +625,26 @@ class CloudApimWaf extends NgRequestTransformer {
                   deny = deny
                 )
               }
-            RequestBodies.read(prefix, ctx.otoroshiRequest.headers, config, cut) match {
-              case Left((status, reason)) if config.block =>
-                // compressed past the limits, or in an encoding no rule could read
-                prefix.drain()
+            }
+            // compressed past the limits, in an encoding no rule could read, or not what it claims to be.
+            // In monitoring it is said, and the body inspected as it is
+            def unreadable(status: Int, reason: String, truncated: Boolean, discard: () => Unit)(
+                otherwise: => Future[Either[Result, NgPluginHttpRequest]]
+            ): Future[Either[Result, NgPluginHttpRequest]] = {
+              CloudApimWafTrailEvent(
+                None, List.empty, payload, Some(ctx.route), config.block, truncated = truncated,
+                oversizeRejected = config.block && status == 413, rejectedReason = Some(reason)
+              ).toAnalytics()
+              if (config.block) {
+                discard()
                 triggerFail2Ban(ctx.attrs, status)
-                CloudApimWafTrailEvent(None, List.empty, payload, Some(ctx.route), config.block, truncated = prefix.truncated, oversizeRejected = status == 413, rejectedReason = Some(reason)).toAnalytics()
                 deny(status).map(Left.apply)
-              case Left((_, reason))                       =>
-                // monitoring: said, and inspected as it is
-                CloudApimWafTrailEvent(None, List.empty, payload, Some(ctx.route), config.block, truncated = prefix.truncated, rejectedReason = Some(reason)).toAnalytics()
-                inspect(RequestBodies.raw(prefix))
-              case Right(body)                             => inspect(body)
+              } else otherwise
+            }
+            RequestBodies.read(prefix, ctx.otoroshiRequest.headers, config, cut) match {
+              case Left((status, reason)) =>
+                unreadable(status, reason, prefix.truncated, () => prefix.drain())(inspect(RequestBodies.raw(prefix), said = true))
+              case Right(body)            => inspect(body)
             }
           }
         } else {
@@ -800,7 +811,7 @@ case class CloudApimWafTrailEvent(
   truncated: Boolean = false,
   oversizeRejected: Boolean = false,
   // why the body was refused before any rule read it: decompressed_size, compression_ratio,
-  // undecodable_encoding, corrupt_body
+  // undecodable_encoding, corrupt_body, unparsable_body
   rejectedReason: Option[String] = None,
 ) extends AnalyticEvent {
 

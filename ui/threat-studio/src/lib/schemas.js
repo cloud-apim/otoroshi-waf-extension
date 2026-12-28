@@ -125,13 +125,13 @@ export const SCHEMAS = {
           },
           {
             key: 'undecodable_body_action',
-            label: 'Body in an unreadable encoding',
+            label: 'Body no rule can read',
             type: 'select',
             options: [
               { value: 'reject', label: 'Reject the request' },
               { value: 'inspect_raw', label: 'Inspect it as it is' },
             ],
-            help: 'zstd, or a chain of codings: a body no rule can read. Rejecting is the strict reading.',
+            help: 'In an encoding the WAF cannot decode (zstd, a chain of codings), or that does not parse as the JSON, the XML or the multipart its content type says. Rejecting is the strict reading.',
           },
         ],
       },

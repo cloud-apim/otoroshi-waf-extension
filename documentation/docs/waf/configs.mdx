@@ -32,7 +32,7 @@ rulesets first, then the inline entries — with a `Compile` button that checks 
 | `oversize_body_action` | `inspect_prefix` | What to do with a body longer than the limit: inspect the beginning and let it through, or `reject` |
 | `decompressed_input_body_limit` | `null` | What a compressed request body may expand to. **Empty means 64 MiB**, `0` turns it off. See [compressed bodies](#compressed-bodies) |
 | `max_input_compression_ratio` | `null` | How many times a compressed request body may expand, judged once it is past 1 MiB. Empty means 100, `0` turns it off |
-| `undecodable_body_action` | `reject` | A request body in an encoding the WAF cannot decode: refuse it with `415`, or `inspect_raw` |
+| `undecodable_body_action` | `reject` | A request body no rule can read, for its encoding or because it does not parse as its content type says: refuse it, or `inspect_raw` |
 | `rulesets` | `[]` | [Rulesets](./rulesets.mdx) to run, in order, **before** the inline rules |
 | `rules` | `[]` | Inline SecLang, applied after every referenced ruleset |
 | `crs` | `{}` | The [Core Rule Set dials](#the-core-rule-set-dials) — paranoia level and anomaly thresholds, as fields |
@@ -179,11 +179,17 @@ limit is crossed: the backend sees a broken upload rather than decompressing the
 
 A body that cannot be read is refused rather than let through unseen: an encoding the WAF does not
 decode (`zstd`, a chain of codings) with `415`, a body that does not decode as what it claims with
-`400`. `undecodable_body_action: "inspect_raw"` inspects such a body as it is instead. In monitoring
-mode (`block: false`) none of these refuse anything: the event is emitted and the body goes on.
+`400`. So is a body that does not parse as what its content type says, with `400`: the rules read the
+fields of a JSON, an XML or a multipart body, and one that does not parse has none. A document
+followed by another one (newline delimited JSON sent as `application/json`) and a `multipart/form-data`
+with no boundary, or several, are among them. An empty body is not, nor is one longer than the
+inspection limit, which `oversize_body_action` decides on.
+
+`undecodable_body_action: "inspect_raw"` inspects all of these as they are instead. In monitoring
+mode (`block: false`) none of them refuse anything: the event is emitted and the body goes on.
 
 The trail event says why a body was refused, in `rejected_reason`: `decompressed_size`,
-`compression_ratio`, `undecodable_encoding` or `corrupt_body`.
+`compression_ratio`, `undecodable_encoding`, `corrupt_body` or `unparsable_body`.
 
 :::caution The Core Rule Set refuses compressed requests by default
 CRS lists `Content-Encoding` among its restricted request headers (`tx.restricted_headers_basic`),
