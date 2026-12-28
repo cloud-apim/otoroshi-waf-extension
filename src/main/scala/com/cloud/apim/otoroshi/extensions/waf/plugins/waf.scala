@@ -2,7 +2,7 @@ package otoroshi_plugins.com.cloud.apim.otoroshi.extensions.waf.plugins
 
 import com.cloud.apim.otoroshi.extensions.waf.body.{BodyEncoding, BodyPrefix, BodyReader, DecodedBody, DecompressionBreach, ResponseBody}
 import com.cloud.apim.otoroshi.extensions.waf.entities.CloudApimWafConfig
-import com.cloud.apim.otoroshi.extensions.waf.security.{ClientIdentity, ThreatBus, ThreatSignal}
+import com.cloud.apim.otoroshi.extensions.waf.security.{ClientIdentity, SecurityModule, ThreatAction, ThreatBus, ThreatDecision, ThreatPolicy, ThreatSignal}
 import com.cloud.apim.otoroshi.extensions.waf.rules.{RuleCatalog, SharedWafEngine, WafExchange}
 import com.cloud.apim.seclang.impl.utils.StatusCodes
 import com.cloud.apim.seclang.model.{Disposition, EngineResult, MatchEvent, RequestContext}
@@ -203,6 +203,52 @@ object CloudApimWafFabric {
     signalFor(result, config).foreach { signal =>
       ThreatBus.contribute(attrs, ClientIdentity.from(request, attrs), signal)
     }
+  }
+
+  /**
+   * Records what the WAF refuses itself, beside its trail event.
+   *
+   * The request ends there, so the threat response never reads the score and never records it. The
+   * score is the one its policy would have given. The ledger is not charged: that is what
+   * `security.ledger.feed-waf-blocks` decides, on the trail event.
+   */
+  def recordBlock(
+      attrs: TypedMap,
+      request: RequestHeader,
+      result: EngineResult,
+      block: Disposition.Block,
+      config: CloudApimWafConfigRef,
+      route: Option[NgRoute]
+  )(using env: Env): Unit = {
+    ThreatSupport.module.foreach { mod =>
+      val threat  = ThreatBus.start(attrs, ClientIdentity.from(request, attrs))
+      // a WAF that does not contribute still says why it refused
+      val signal  = signalFor(result, config.copy(contribute = true))
+      val judged  = if (config.contribute) threat else signal.fold(threat)(threat.withSignal)
+      val message = "refused by the WAF" + block.ruleId.fold("")(id => s", rule $id") + block.msg.filter(_.nonEmpty).fold("")(msg => s": $msg")
+      mod.record(
+        category = "waf",
+        identity = threat.identity,
+        decision = ThreatDecision(ThreatAction.Deny, responsePolicy(attrs, mod).effectiveScore(judged), None, dryRun = false, reason = message),
+        tags = judged.tags,
+        signals = JsArray(judged.signals.map(_.json)),
+        routeId = route.map(_.id),
+        routeName = route.map(_.name),
+        message = message
+      )
+    }
+  }
+
+  /** The policy of the threat response of this chain, which the preset puts there too. */
+  private def responsePolicy(attrs: TypedMap, mod: SecurityModule)(using env: Env): ThreatPolicy = {
+    val response = NgPluginHelper.pluginId[CloudApimThreatResponse]
+    mod.policyOrDefault(
+      attrs
+        .get(otoroshi.next.plugins.Keys.ContextualPluginsKey)
+        .flatMap(_.allPlugins.find(_.plugin == response))
+        .flatMap(slot => CloudApimThreatConfig.format.reads(slot.config.raw).asOpt)
+        .flatMap(_.policy)
+    )
   }
 }
 
@@ -428,6 +474,7 @@ class CloudApimWaf extends NgRequestTransformer {
    */
   private def act[A](
     res: EngineResult,
+    ref: CloudApimWafConfigRef,
     config: CloudApimWafConfig,
     route: NgRoute,
     request: RequestHeader,
@@ -445,8 +492,9 @@ class CloudApimWaf extends NgRequestTransformer {
         Right(forward()).vfuture
       case Disposition.Continue                        =>
         Right(forward()).vfuture
-      case Disposition.Block(status, _, _) if config.block =>
+      case block @ Disposition.Block(status, _, _) if config.block =>
         report(res, payload, route, config.block, truncated)
+        CloudApimWafFabric.recordBlock(attrs, request, res, block, ref, route.some)
         recordForTuning(res, config, route, request, attrs, blocked = true)
         triggerFail2Ban(attrs, status)
         drain()
@@ -541,7 +589,7 @@ class CloudApimWaf extends NgRequestTransformer {
                 }
                 CloudApimWafFabric.contribute(ctx.attrs, ctx.request, res, ref)
                 act(
-                  res, config, ctx.route, ctx.request, ctx.attrs, payload, body.truncated,
+                  res, ref, config, ctx.route, ctx.request, ctx.attrs, payload, body.truncated,
                   forward = () => ctx.otoroshiRequest.copy(body = body.forward),
                   drain = body.discard,
                   deny = deny
@@ -567,7 +615,7 @@ class CloudApimWaf extends NgRequestTransformer {
           }
           CloudApimWafFabric.contribute(ctx.attrs, ctx.request, res, ref)
           act(
-            res, config, ctx.route, ctx.request, ctx.attrs, payload, truncated = false,
+            res, ref, config, ctx.route, ctx.request, ctx.attrs, payload, truncated = false,
             forward = () => ctx.otoroshiRequest,
             drain = () => (),
             deny = deny
@@ -609,7 +657,7 @@ class CloudApimWaf extends NgRequestTransformer {
               }
               CloudApimWafFabric.contribute(ctx.attrs, ctx.request, res, ref)
               act(
-                res, config, ctx.route, ctx.request, ctx.attrs, payload, truncated,
+                res, ref, config, ctx.route, ctx.request, ctx.attrs, payload, truncated,
                 forward = () => ctx.otoroshiResponse.copy(body = prefix.resume),
                 drain = () => prefix.drain(),
                 deny = deny
@@ -622,7 +670,7 @@ class CloudApimWaf extends NgRequestTransformer {
           }
           CloudApimWafFabric.contribute(ctx.attrs, ctx.request, res, ref)
           act(
-            res, config, ctx.route, ctx.request, ctx.attrs, payload, truncated = false,
+            res, ref, config, ctx.route, ctx.request, ctx.attrs, payload, truncated = false,
             forward = () => ctx.otoroshiResponse,
             drain = () => (),
             deny = deny
@@ -684,20 +732,17 @@ class IncomingRequestValidatorCloudApimWaf extends NgIncomingRequestValidator {
   )(using env: Env): Future[NgAccess] = {
     val req = RequestContextBuilder.request(ctx.request, NgPluginHttpRequest.fromRequest(ctx.request), None)
     val res = engine.evaluate(req, List(1, 2, 5))
-    CloudApimWafFabric.contribute(
-      ctx.attrs,
-      ctx.request,
-      res,
-      CloudApimWafConfigRef.format.reads(ctx.config).asOpt.getOrElse(CloudApimWafConfigRef(ref))
-    )
+    val conf = CloudApimWafConfigRef.format.reads(ctx.config).asOpt.getOrElse(CloudApimWafConfigRef(ref))
+    CloudApimWafFabric.contribute(ctx.attrs, ctx.request, res, conf)
     res.disposition match {
       case Disposition.Continue if res.events.nonEmpty =>
         report(res, payloadOf(ctx), true)
         NgAccess.NgAllowed.vfuture
       case Disposition.Continue =>
         NgAccess.NgAllowed.vfuture
-      case Disposition.Block(_, _, _) =>
+      case block: Disposition.Block =>
         report(res, payloadOf(ctx), true)
+        CloudApimWafFabric.recordBlock(ctx.attrs, ctx.request, res, block, conf, None)
         NgAccess.NgDenied(Results.Forbidden("")).vfuture
     }
   }
