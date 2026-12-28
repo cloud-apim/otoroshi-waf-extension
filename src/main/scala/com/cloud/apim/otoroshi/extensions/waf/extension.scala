@@ -122,7 +122,10 @@ class CloudApimWafIntegration(
     .build[String, (CompiledProgram, FiniteDuration)]()
 
   override def logDebug(msg: String): Unit = if (log && logger.isDebugEnabled) logger.debug(msg)
-  override def logInfo(msg: String): Unit = if (log && logger.isInfoEnabled) logger.info(msg)
+  override def logInfo(msg: String): Unit = {
+    com.cloud.apim.otoroshi.extensions.waf.tuning.MatchedInputs.logged(msg)
+    if (log && logger.isInfoEnabled) logger.info(msg)
+  }
   override def logAudit(msg: String): Unit = ()
   override def logError(msg: String): Unit = if (log && logger.isErrorEnabled) logger.error(msg)
 

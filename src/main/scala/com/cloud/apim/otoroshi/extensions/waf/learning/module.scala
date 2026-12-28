@@ -126,13 +126,14 @@ class LearningModule(
   def observe(
       configRef: String,
       events: Seq[MatchEvent],
+      inputOf: MatchEvent => Option[MatchedInput],
       routeId: Option[String],
       routeName: Option[String],
       method: String,
       path: String,
       wouldBlock: Boolean,
       countRun: Boolean
-  ): Unit = aggregator.observe(configRef, events, routeId, routeName, method, path, wouldBlock, countRun)
+  ): Unit = aggregator.observe(configRef, events, inputOf, routeId, routeName, method, path, wouldBlock, countRun)
 
   // -----------------------------------------------------------------------------------------------
   // reporting

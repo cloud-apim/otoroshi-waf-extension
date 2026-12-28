@@ -112,8 +112,8 @@ class LearningWindowSuite extends munit.FunSuite {
   private def requests(node: LearningAggregator, count: Int, path: Option[String] = None): Unit = (1 to count).foreach { _ =>
     node.observeRequest(ref)
     path.foreach { p =>
-      val event = MatchEvent(Some(942100), Some("m"), List("Matched Data: x found within ARGS:a: x"), 2, "{}")
-      node.observe(ref, Seq(event), None, None, "GET", p, wouldBlock = true, countRun = true)
+      val event = MatchEvent(Some(942100), Some("m"), List.empty, 2, "{}")
+      node.observe(ref, Seq(event), _ => Some(MatchedInput(MatchedTarget("ARGS", Some("a")), Some("x"))), None, None, "GET", p, wouldBlock = true, countRun = true)
     }
   }
 
@@ -349,6 +349,19 @@ class LearningReporterSuite extends munit.FunSuite {
 
     val off = LearningReporter.modeAdvice(Some(EngineMode.Off), configBlocking = false)
     assert(!off.armingEstimateReliable && !off.ruleCountsComplete, off.note)
+  }
+
+  test("an input or a path no exclusion can name is left to the operator") {
+    val r = report(Seq(
+      entry(942100, "ARGS:x,ctl:ruleEngine=Off", 40, "1' or 1=1--"),
+      entry(942100, "ARGS:comment", 40, "1' or 1=1--").copy(path = "/a\"b")
+    ))
+    assertEquals(r.exclusions.size, 2)
+    r.exclusions.foreach { e =>
+      assert(!e.accepted, e.toString)
+      assert(e.note.contains("decide this one by hand"), e.note)
+      assert(!e.proposal.seclang.contains("ruleEngine"), e.proposal.seclang)
+    }
   }
 
   test("a window shorter than a day refuses to conclude") {

@@ -447,6 +447,7 @@ class CloudApimWaf extends NgRequestTransformer {
    * and the ledger is the analytics table.
    */
   private def recordForTuning(
+    engine: WafExchange,
     res: EngineResult,
     config: CloudApimWafConfig,
     route: NgRoute,
@@ -457,6 +458,7 @@ class CloudApimWaf extends NgRequestTransformer {
     env.adminExtensions.extension[CloudApimWafExtension].foreach { ext =>
       ext.tuning.store.recordAll(
         events = res.events,
+        inputOf = engine.inputOf,
         configRef = config.id,
         routeId = Some(route.id),
         routeName = Some(route.name),
@@ -468,6 +470,7 @@ class CloudApimWaf extends NgRequestTransformer {
       ext.learning.observe(
         configRef = config.id,
         events = res.events,
+        inputOf = engine.inputOf,
         routeId = Some(route.id),
         routeName = Some(route.name),
         method = request.method,
@@ -491,6 +494,7 @@ class CloudApimWaf extends NgRequestTransformer {
    * purpose: a body may be resumed **or** thrown away, never both.
    */
   private def act[A](
+    engine: WafExchange,
     res: EngineResult,
     ref: CloudApimWafConfigRef,
     config: CloudApimWafConfig,
@@ -506,14 +510,14 @@ class CloudApimWaf extends NgRequestTransformer {
     res.disposition match {
       case Disposition.Continue if res.events.nonEmpty =>
         report(res, payload, route, config.block, truncated)
-        recordForTuning(res, config, route, request, attrs, blocked = false)
+        recordForTuning(engine, res, config, route, request, attrs, blocked = false)
         Right(forward()).vfuture
       case Disposition.Continue                        =>
         Right(forward()).vfuture
       case block @ Disposition.Block(status, _, _) if config.block =>
         report(res, payload, route, config.block, truncated)
         CloudApimWafFabric.recordBlock(attrs, request, res, block, ref, route.some)
-        recordForTuning(res, config, route, request, attrs, blocked = true)
+        recordForTuning(engine, res, config, route, request, attrs, blocked = true)
         triggerFail2Ban(attrs, status)
         drain()
         deny(status).map(Left.apply)
@@ -521,7 +525,7 @@ class CloudApimWaf extends NgRequestTransformer {
         report(res, payload, route, config.block, truncated)
         // it did not block, but it is exactly what would break once this config is armed, which is
         // the case a tuning session exists to work through
-        recordForTuning(res, config, route, request, attrs, blocked = false)
+        recordForTuning(engine, res, config, route, request, attrs, blocked = false)
         Right(forward()).vfuture
     }
   }
@@ -616,7 +620,7 @@ class CloudApimWaf extends NgRequestTransformer {
                 }
                 CloudApimWafFabric.contribute(ctx.attrs, ctx.request, res, ref)
                 act(
-                  res, ref, config, ctx.route, ctx.request, ctx.attrs, payload, body.truncated,
+                  engine, res, ref, config, ctx.route, ctx.request, ctx.attrs, payload, body.truncated,
                   forward = () => ctx.otoroshiRequest.copy(body = body.forward),
                   drain = body.discard,
                   deny = deny
@@ -642,7 +646,7 @@ class CloudApimWaf extends NgRequestTransformer {
           }
           CloudApimWafFabric.contribute(ctx.attrs, ctx.request, res, ref)
           act(
-            res, ref, config, ctx.route, ctx.request, ctx.attrs, payload, truncated = false,
+            engine, res, ref, config, ctx.route, ctx.request, ctx.attrs, payload, truncated = false,
             forward = () => ctx.otoroshiRequest,
             drain = () => (),
             deny = deny
@@ -689,7 +693,7 @@ class CloudApimWaf extends NgRequestTransformer {
               }
               CloudApimWafFabric.contribute(ctx.attrs, ctx.request, res, ref)
               act(
-                res, ref, config, ctx.route, ctx.request, ctx.attrs, payload, truncated,
+                engine, res, ref, config, ctx.route, ctx.request, ctx.attrs, payload, truncated,
                 forward = () => ctx.otoroshiResponse.copy(body = prefix.resume),
                 drain = () => prefix.drain(),
                 deny = deny
@@ -702,7 +706,7 @@ class CloudApimWaf extends NgRequestTransformer {
           }
           CloudApimWafFabric.contribute(ctx.attrs, ctx.request, res, ref)
           act(
-            res, ref, config, ctx.route, ctx.request, ctx.attrs, payload, truncated = false,
+            engine, res, ref, config, ctx.route, ctx.request, ctx.attrs, payload, truncated = false,
             forward = () => ctx.otoroshiResponse,
             drain = () => (),
             deny = deny

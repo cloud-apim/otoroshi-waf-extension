@@ -119,10 +119,12 @@ object LearningReporter {
     val candidates = entries.filter(_.count >= minCount).take(maxProposals)
 
     val proposals = candidates.zipWithIndex.map { case (entry, idx) =>
+      // only the one that names both the input and the path is taken on a caller's word: the wider
+      // ones are a decision, and the assistant is where it is made
       val options = ExclusionBuilder.proposals(entry.ruleId, entry.target, Some(entry.path), firstRuleId + idx)
-      options.headOption match {
+      options.find(_.reach == Reach.OneInputOnePath) match {
         case None           =>
-          ProposedExclusion(entry, ExclusionBuilder.proposals(entry.ruleId, None, None, firstRuleId + idx).head, unverifiable, false, "no exclusion could be generated")
+          ProposedExclusion(entry, options.head, unverifiable, false, "the input or the path has a name no exclusion can be written with — decide this one by hand")
         case Some(proposal) =>
           val preview = ExclusionPreview.run(
             rules = rules,

@@ -1,7 +1,7 @@
 package com.cloud.apim.otoroshi.extensions.waf.learning
 
 import com.cloud.apim.otoroshi.extensions.waf.security.SharedStateStore
-import com.cloud.apim.otoroshi.extensions.waf.tuning.MatchedTarget
+import com.cloud.apim.otoroshi.extensions.waf.tuning.MatchedInput
 import com.cloud.apim.seclang.model.MatchEvent
 import otoroshi.utils.cache.types.UnboundedTrieMap
 import play.api.libs.json.*
@@ -112,6 +112,7 @@ class LearningAggregator(
   def observe(
       configRef: String,
       events: Seq[MatchEvent],
+      inputOf: MatchEvent => Option[MatchedInput],
       routeId: Option[String],
       routeName: Option[String],
       method: String,
@@ -124,7 +125,8 @@ class LearningAggregator(
     val now = System.currentTimeMillis()
     val keys = Seq.newBuilder[String]
     events.foreach { evt =>
-      val target = MatchedTarget.fromLogs(evt.logs)
+      val input  = inputOf(evt)
+      val target = input.map(_.target)
       evt.ruleId.foreach { rid =>
         if (target.exists(_.excludable)) {
           val key = LearningEntry.keyOf(rid, target, path)
@@ -142,7 +144,7 @@ class LearningAggregator(
             wouldBlock = if (wouldBlock) 1L else 0L,
             firstSeen = now,
             lastSeen = now,
-            samples = MatchedTarget.valueFromLogs(evt.logs).toSeq
+            samples = input.flatMap(_.value).toSeq
           )
           l.entries.get(key) match {
             case Some(existing)                     => l.entries.put(key, existing.merge(fresh))

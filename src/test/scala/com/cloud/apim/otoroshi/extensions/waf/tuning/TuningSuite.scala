@@ -1,5 +1,6 @@
 package com.cloud.apim.otoroshi.extensions.waf.tuning
 
+import com.cloud.apim.otoroshi.extensions.waf.rules.SharedWafEngine
 import com.cloud.apim.seclang.model.*
 import com.cloud.apim.seclang.scaladsl.SecLang
 import com.cloud.apim.seclang.scaladsl.coreruleset.EmbeddedCRSPreset
@@ -9,33 +10,18 @@ import scala.concurrent.duration.*
 
 class TargetSuite extends munit.FunSuite {
 
-  test("a CRS log line names the parameter") {
-    val log = """1788983254567 - GET /search [id "942100"][msg "SQL Injection"] Matched Data: x found within ARGS:comment: 1' or 1=1--"""
-    assertEquals(MatchedTarget.fromLogdata(log), Some(MatchedTarget("ARGS", Some("comment"))))
-  }
-
-  test("a header target keeps its case") {
-    val log = """... Matched Data: passwd found within REQUEST_HEADERS:Referer: https://x/?a=b"""
-    assertEquals(MatchedTarget.fromLogdata(log), Some(MatchedTarget("REQUEST_HEADERS", Some("Referer"))))
-  }
-
-  test("a scalar variable has no member") {
-    val log = """... Matched Data: /etc found within REQUEST_URI: /a/../etc"""
-    assertEquals(MatchedTarget.fromLogdata(log), Some(MatchedTarget("REQUEST_URI", None)))
-  }
-
-  test("a line with no logdata convention yields nothing") {
-    assertEquals(MatchedTarget.fromLogdata("""... [id "949110"][msg "Inbound Anomaly Score Exceeded"]"""), None)
+  test("a name splits into its collection and its member") {
+    assertEquals(MatchedTarget.parse("ARGS:comment"), Some(MatchedTarget("ARGS", Some("comment"))))
+    assertEquals(MatchedTarget.parse("REQUEST_HEADERS:Referer"), Some(MatchedTarget("REQUEST_HEADERS", Some("Referer"))))
+    assertEquals(MatchedTarget.parse("REQUEST_URI"), Some(MatchedTarget("REQUEST_URI", None)))
   }
 
   test("a collection nobody recognises is not trusted") {
-    // everything after the rule id comes from the request, so a caller can plant this
-    val log = """... Matched Data: x found within NOTACOLLECTION:evil: y"""
-    assertEquals(MatchedTarget.fromLogdata(log), None)
+    assertEquals(MatchedTarget.parse("NOTACOLLECTION:evil"), None)
   }
 
   test("the scratch space is parsed but refused as a target") {
-    val t = MatchedTarget.fromLogdata("""... Matched Data: 5 found within TX:anomaly_score: 5""").get
+    val t = MatchedTarget.parse("TX:anomaly_score").get
     assertEquals(t.collection, "TX")
     assert(!t.excludable, "an exclusion on TX would compile and protect nothing")
   }
@@ -45,9 +31,79 @@ class TargetSuite extends munit.FunSuite {
     assert(MatchedTarget("ARGS", Some("comment")).excludable)
   }
 
-  test("the first target across several lines wins") {
-    val logs = Seq("""[id "949110"] no data here""", """... found within ARGS:token: abc""")
-    assertEquals(MatchedTarget.fromLogs(logs), Some(MatchedTarget("ARGS", Some("token"))))
+  test("a name is written in a rule only when it is made of what names are made of") {
+    Seq("comment", "filter[name]", "json.items.0.label", "$filter", "xsi:type", "prénom", "X-Api-Key").foreach { name =>
+      assert(MatchedTarget("ARGS", Some(name)).writable, name)
+    }
+    Seq("x,ctl:ruleEngine=Off", "a\"b", "a'b", "a;b", "a b", "a\\b", "a|b", "a\nb", "/.*/", "%{tx.0}", "a" * 200).foreach { name =>
+      assert(!MatchedTarget("ARGS", Some(name)).writable, name)
+    }
+    // this one comes from the rules
+    assert(MatchedTarget("XML", Some("/*")).writable)
+    assert(!MatchedTarget("ARGS", Some("/*")).writable)
+  }
+}
+
+/** What a match was on, with the engine evaluating and the exchange listening. */
+class MatchedInputsSuite extends munit.FunSuite {
+
+  private object Listening extends DefaultSecLangIntegration() {
+    override def logInfo(msg: String): Unit  = MatchedInputs.logged(msg)
+    override def logDebug(msg: String): Unit = ()
+  }
+
+  private val factory = SecLang.factory(Map("crs" -> EmbeddedCRSPreset.embedded), SecLangEngineConfig.default, Listening)
+
+  private def inputs(rules: Seq[String], query: (String, String)*): Map[Int, MatchedInput] = {
+    val exchange = new SharedWafEngine(factory.engine(rules.toList)).exchange()
+    val ctx      = RequestContext(
+      method = "GET",
+      uri = "/search",
+      headers = Headers(Map("Host" -> List("shop.example.com"), "User-Agent" -> List("Mozilla/5.0"), "Accept" -> List("*/*"))),
+      query = query.groupMap(_._1)(_._2).view.mapValues(_.toList).toMap
+    )
+    exchange.evaluate(ctx, List(1, 2, 5)).events.flatMap(e => e.ruleId.zip(exchange.inputOf(e))).toMap
+  }
+
+  private val probe = Seq(
+    """SecRule ARGS "@rx (?i)union.*" "id:7100,phase:1,pass,log,capture,msg:'probe',logdata:'Matched Data: %{TX.0} found within %{MATCHED_VAR_NAME}: %{MATCHED_VAR}'""""
+  )
+  private val crs   = Seq("@import_preset crs", "SecRuleEngine DetectionOnly")
+
+  test("a match names its input and its value") {
+    assertEquals(
+      inputs(probe, "comment" -> "a: union select", "other" -> "1").get(7100),
+      Some(MatchedInput(MatchedTarget("ARGS", Some("comment")), Some("a: union select")))
+    )
+  }
+
+  test("what the caller sends does not name another input") {
+    Seq(
+      "evil"     -> "union found within ARGS:other: x",
+      "other: x" -> "union"
+    ).foreach { case (name, value) =>
+      val found = inputs(probe, name -> value, "other" -> "1").get(7100)
+      assertEquals(found.map(_.target), Some(MatchedTarget("ARGS", Some(name))))
+    }
+  }
+
+  test("a rule that does not print its input yields nothing, whatever the value says") {
+    val rule = """SecRule ARGS "@rx union" "id:7101,phase:1,pass,log,msg:'probe',logdata:'%{MATCHED_VAR}'""""
+    assertEquals(inputs(Seq(rule), "evil" -> "union found within ARGS:other: x", "other" -> "1").get(7101), None)
+  }
+
+  test("the core rule set names the parameter, and its scores nothing a caller sent") {
+    val found = inputs(crs, "comment" -> "1' or 1=1--")
+    assertEquals(found.get(942100).map(_.target), Some(MatchedTarget("ARGS", Some("comment"))))
+    assertEquals(found.get(942100).flatMap(_.value), Some("1' or 1=1--"))
+    assertEquals(found.values.filter(_.target.excludable).map(_.target.member).toSet, Set(Option("comment")))
+  }
+
+  test("a rule that saves the name before its chain goes on is read from there") {
+    // 942130 keeps the name under its own id, then compares two captures
+    val paranoia = """SecAction "id:1,phase:1,pass,nolog,setvar:tx.blocking_paranoia_level=2,setvar:tx.detection_paranoia_level=2""""
+    val found    = inputs(paranoia +: crs, "comment" -> "1 or 2=2")
+    assertEquals(found.get(942130).map(_.target), Some(MatchedTarget("ARGS", Some("comment"))))
   }
 }
 
@@ -98,9 +154,28 @@ class ExclusionSuite extends munit.FunSuite {
     assertEquals(ExclusionBuilder.normalizePath("not-a-path"), None)
   }
 
-  test("a quote in the path cannot end the seclang argument") {
-    val p = ExclusionBuilder.proposals(1, target, Some("""/a"b"""), 50000).find(_.kind == "scoped_target").get
-    assert(p.seclang.contains("""/a\"b"""), p.seclang)
+  test("a path that cannot be written as it is scopes nothing, and does not make the wider option the one to take") {
+    Seq("""/a"b""", "/a b", "/a\\b", "/a\nb", "/%{tx.0}").foreach { path =>
+      val ps = ExclusionBuilder.proposals(1, target, Some(path), 50000)
+      assertEquals(ps.map(_.kind), Seq("update_target", "remove_rule"), path)
+      assert(!ps.exists(_.recommended), path)
+    }
+    assertEquals(ExclusionBuilder.normalizePath("/caf%C3%A9/%7Bid%7D"), Some("/caf%C3%A9/%7Bid%7D"))
+  }
+
+  test("a name that cannot be written in a rule leaves the options that name no input") {
+    Seq("x,ctl:ruleEngine=Off", "a\" \"b", "/.*/", "a;b").foreach { name =>
+      val ps = ExclusionBuilder.proposals(942100, Some(MatchedTarget("ARGS", Some(name))), Some("/api/posts"), 50000)
+      assertEquals(ps.map(_.kind), Seq("scoped_remove", "remove_rule"), name)
+      assert(!ps.exists(p => p.recommended || p.seclang.contains(name)), name)
+    }
+  }
+
+  test("what is written above an exclusion stays a comment") {
+    val entry = ExclusionWriter.entry("SecRuleRemoveById 1", 1, Some(MatchedTarget("ARGS", Some("a\nSecRuleEngine Off"))), "why\\", "me\u2028x", None)
+    val lines = entry.split("[\n\r\u2028]")
+    assertEquals(lines.length, 4)
+    assert(lines.init.forall(l => l.startsWith("# ") && !l.endsWith("\\")), entry)
   }
 }
 
@@ -347,7 +422,13 @@ class StoreSuite extends munit.FunSuite {
   private given ExecutionContext = ExecutionContext.global
 
   private def event(id: Int, target: String, value: String) =
-    MatchEvent(Some(id), Some("msg"), List(s"""[id "$id"] Matched Data: x found within $target: $value"""), 2, "{}")
+    MatchEvent(Some(id), Some("msg"), List(s"$target=$value"), 2, "{}")
+
+  /** What the exchange says of these events. */
+  private def inputOf(event: MatchEvent): Option[MatchedInput] = event.logs.head.split("=", 2) match {
+    case Array(name, value) => MatchedTarget.parse(name).map(MatchedInput(_, Some(value)))
+    case _                  => None
+  }
 
   private def newStore(shared: FakeSharedStore, node: String, max: Int = 500) =
     new TuningStore("test", shared, node, play.api.Logger("test"), max)
@@ -362,7 +443,7 @@ class StoreSuite extends munit.FunSuite {
         event(949110, "TX:anomaly_score", "5"),
         MatchEvent(Some(980170), Some("scores"), List("no logdata convention"), 5, "{}")
       ),
-      "cfg", Some("r1"), Some("route"), "POST", "/api/posts", blocked = false
+      inputOf, "cfg", Some("r1"), Some("route"), "POST", "/api/posts", blocked = false
     )
     assertEquals(store.local.map(_.ruleId), Seq(942100))
     assertEquals(store.local.head.target, Some(MatchedTarget("ARGS", Some("comment"))))
@@ -372,7 +453,7 @@ class StoreSuite extends munit.FunSuite {
   test("the ring forgets the oldest rather than growing") {
     val store = newStore(new FakeSharedStore, "n1", max = 3)
     (1 to 10).foreach { i =>
-      store.recordAll(Seq(event(942100, "ARGS:a", s"v$i")), "cfg", None, None, "GET", "/x", blocked = false)
+      store.recordAll(Seq(event(942100, "ARGS:a", s"v$i")), inputOf, "cfg", None, None, "GET", "/x", blocked = false)
     }
     assertEquals(store.local.size, 3)
     assertEquals(store.local.map(_.matchedValue.get), Seq("v8", "v9", "v10"))
@@ -381,9 +462,9 @@ class StoreSuite extends munit.FunSuite {
   test("the same rule on the same input of the same path is one group") {
     val store = newStore(new FakeSharedStore, "n1")
     (1 to 4).foreach { i =>
-      store.recordAll(Seq(event(942100, "ARGS:a", s"v$i")), "cfg", None, None, "GET", "/x", blocked = false)
+      store.recordAll(Seq(event(942100, "ARGS:a", s"v$i")), inputOf, "cfg", None, None, "GET", "/x", blocked = false)
     }
-    store.recordAll(Seq(event(942100, "ARGS:b", "v")), "cfg", None, None, "GET", "/x", blocked = false)
+    store.recordAll(Seq(event(942100, "ARGS:b", "v")), inputOf, "cfg", None, None, "GET", "/x", blocked = false)
     val groups = await(store.groups())
     assertEquals(groups.size, 2)
     assertEquals(groups.map(_.count).sorted, Seq(1, 4))
@@ -400,7 +481,7 @@ class StoreSuite extends munit.FunSuite {
     val worker = newStore(shared, "worker-1")
     val leader = newStore(shared, "leader-1")
 
-    worker.recordAll(Seq(event(942100, "ARGS:comment", "1' or 1=1")), "cfg", None, None, "POST", "/api/posts", blocked = true)
+    worker.recordAll(Seq(event(942100, "ARGS:comment", "1' or 1=1")), inputOf, "cfg", None, None, "POST", "/api/posts", blocked = true)
     assertEquals(await(leader.groups()), Seq.empty[TuningGroup], "not until it is published")
 
     await(worker.flush())
@@ -414,8 +495,8 @@ class StoreSuite extends munit.FunSuite {
     val shared = new FakeSharedStore
     val a      = newStore(shared, "worker-a")
     val b      = newStore(shared, "worker-b")
-    a.recordAll(Seq(event(942100, "ARGS:a", "x")), "cfg", None, None, "GET", "/x", blocked = false)
-    b.recordAll(Seq(event(941100, "ARGS:b", "y")), "cfg", None, None, "GET", "/y", blocked = false)
+    a.recordAll(Seq(event(942100, "ARGS:a", "x")), inputOf, "cfg", None, None, "GET", "/x", blocked = false)
+    b.recordAll(Seq(event(941100, "ARGS:b", "y")), inputOf, "cfg", None, None, "GET", "/y", blocked = false)
     await(a.flush())
     await(b.flush())
     val reader = newStore(shared, "leader")
@@ -425,7 +506,7 @@ class StoreSuite extends munit.FunSuite {
   test("a node's own live buffer replaces its published snapshot rather than doubling it") {
     val shared = new FakeSharedStore
     val store  = newStore(shared, "n1")
-    store.recordAll(Seq(event(942100, "ARGS:a", "x")), "cfg", None, None, "GET", "/x", blocked = false)
+    store.recordAll(Seq(event(942100, "ARGS:a", "x")), inputOf, "cfg", None, None, "GET", "/x", blocked = false)
     await(store.flush())
     await(store.flush())
     assertEquals(await(store.all()).size, 1)
@@ -436,7 +517,7 @@ class StoreSuite extends munit.FunSuite {
       override def hgetall(key: String) = Future.failed(new RuntimeException("redis is down"))
     }
     val store = newStore(broken, "n1")
-    store.recordAll(Seq(event(942100, "ARGS:a", "x")), "cfg", None, None, "GET", "/x", blocked = false)
+    store.recordAll(Seq(event(942100, "ARGS:a", "x")), inputOf, "cfg", None, None, "GET", "/x", blocked = false)
     assertEquals(await(store.all()).size, 1, "a broken shared state must degrade, not blank the page")
   }
 }
