@@ -220,7 +220,9 @@ final class RuleFeedModule(
             val bundle  = verified.bundle
             val known   = current.active.exists(_.version == bundle.version) || current.pending.exists(_.version == bundle.version)
             val older   = current.active.exists(_.publishedAt > bundle.publishedAt)
-            if (known) settle(feed, current.copy(lastCheckAt = now, lastError = None))
+            // the key it was checked with may be gone since, and the feed still serve it with one that is trusted
+            def signed(v: FeedVersion) = if (v.version == bundle.version && v.raw == verified.raw) v.copy(signedBy = verified.signedBy) else v
+            if (known) settle(feed, current.copy(active = current.active.map(signed), pending = current.pending.map(signed), lastCheckAt = now, lastError = None))
             else if (current.rejected.contains(bundle.version)) failed(s"version ${bundle.version} was rolled back from, waiting for a newer one")
             else if (older) failed(s"version ${bundle.version} is older than the installed ${current.active.get.version}, a feed never goes back on its own")
             else {
@@ -280,7 +282,7 @@ final class RuleFeedModule(
     current.pending match {
       case None          => Future.successful(Left("nothing is waiting to be installed"))
       case Some(pending) =>
-        install(feed, pending).flatMap {
+        installTrusted(feed, pending).flatMap {
           case Right(installed)      =>
             save(
               feed.id,
@@ -291,17 +293,22 @@ final class RuleFeedModule(
                 applied = Some(settings(feed))
               )
             ).map(Right(_))
-          // it no longer waits: the next refresh takes it from the start, with the packs asked for now
+          // it no longer waits: the next refresh takes it from the start, with the packs and the keys of now
           case Left((error, checks)) => refuse(feed, current.copy(pending = None), error, checks).map(_ => Left(error))
         }
     }
   }
 
+  /** Installs a version that is not the installed one: by now its key may not be trusted any more. */
+  private def installTrusted(feed: RuleFeed, version: FeedVersion): Future[Either[(String, Seq[PackCheck]), FeedVersion]] =
+    if (trusted(feed, version)) install(feed, version)
+    else Left((s"version ${version.version} is not signed by a key that is still trusted, it is not installed", Seq.empty)).vfuture
+
   /** Puts the previous version back, and refuses the one rolled back from until a newer one comes. */
   def rollback(feed: RuleFeed): Future[Either[String, FeedState]] = state(feed.id).flatMap { current =>
     (current.active, current.previous) match {
       case (Some(active), Some(previous)) =>
-        install(feed, previous).flatMap {
+        installTrusted(feed, previous).flatMap {
           case Right(installed) =>
             save(
               feed.id,
@@ -330,15 +337,18 @@ final class RuleFeedModule(
   /** Switched off by its feed, not by hand. */
   private def retired(ruleset: WafRuleset): Boolean = !ruleset.enabled && ruleset.metadata.contains("retired_in")
 
+  /** Whether the key a version was checked with is trusted now. */
+  private def trusted(feed: RuleFeed, version: FeedVersion): Boolean =
+    feed.allowUnsigned || version.signedBy.exists(feed.trustedKeys.flatMap(RuleBundles.publicKey).map(RuleBundles.fingerprint).contains)
+
   /**
    * Why packs that were left out when their version was checked cannot be installed, if they cannot.
    *
    * They go through what a new version does: signed by a key trusted now, compiled, and tested.
    */
   private def vet(feed: RuleFeed, version: FeedVersion, packs: Seq[RulePack]): Option[(String, Seq[PackCheck])] = {
-    def trusted = feed.allowUnsigned || version.signedBy.exists(feed.trustedKeys.flatMap(RuleBundles.publicKey).map(RuleBundles.fingerprint).contains)
     if (packs.isEmpty) None
-    else if (!trusted) Some((s"version ${version.version} is not signed by a key that is still trusted, pack '${packs.head.id}' is not installed", Seq.empty))
+    else if (!trusted(feed, version)) Some((s"version ${version.version} is not signed by a key that is still trusted, pack '${packs.head.id}' is not installed", Seq.empty))
     else {
       val checks = RuleBundles.check(packs, engine)
       Option.when(checks.exists(!_.ok))((unfit(version.version, checks), checks))
