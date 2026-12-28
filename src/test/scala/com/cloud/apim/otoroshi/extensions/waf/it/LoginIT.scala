@@ -115,6 +115,32 @@ class LoginIT extends munit.FunSuite {
     }
   }
 
+  test("an answer that says nothing about the credentials is no takeover") {
+    val realm   = s"beh3-${System.nanoTime()}"
+    val config  = Json.obj("login_paths" -> Json.arr("/login"), "realm" -> realm, "source_failures" -> 0, "source_accounts" -> 0, "takeover_accounts" -> 2)
+    val failing = backend(401)
+    val route   = Gateway.createRoute("beh3-down-fail", failing.port, Seq(guard(config)))
+    try {
+      Seq("alice@example.com", "bob@example.com").foreach(user => assertEquals(login(route, user).status, 401))
+      settle()
+      // down, throttled, and not there
+      Seq(503 -> "erin@example.com", 429 -> "frank@example.com", 404 -> "grace@example.com").foreach { case (status, user) =>
+        val b    = backend(status)
+        val down = Gateway.createRoute(s"beh3-down-$status", b.port, Seq(guard(config)))
+        try {
+          assertEquals(login(down, user).status, status)
+          settle()
+          val accused = mod.incidents.byKey(caller.key).toSeq.flatMap(_.timeline).map(_.message).filter(_.contains(s"${user.head}***@example.com"))
+          assertEquals(accused, Seq.empty, s"a $status is not a successful login")
+        } finally {
+          Gateway.deleteRoute(down); b.stop()
+        }
+      }
+    } finally {
+      Gateway.deleteRoute(route); failing.stop()
+    }
+  }
+
   test("an application answering 200 either way is read by its failure marker") {
     val realm = s"beh3-${System.nanoTime()}"
     val b     = backend(200, """{"error":"Invalid credentials"}""")

@@ -56,6 +56,10 @@ A login failed when its status is one of `failure_statuses` (`401`, `403`). An a
 answers `200` either way tells failure in its body: set `failure_marker` to the text a failed login
 contains.
 
+Any other `4xx` or `5xx` says nothing about the credentials, and counts neither as a failure nor as a
+success: an application that is down, or that throttles, accuses nobody. If yours refuses a wrong
+password with a `400` or a `422`, add it to `failure_statuses`.
+
 Usernames are never stored as typed: the counters key an account by an HMAC of the gateway's secret,
 and events show it masked, `j***@example.com`. Routes that share an account base share counters
 through the same `realm`.

@@ -1,6 +1,11 @@
 package com.cloud.apim.otoroshi.extensions.waf.bots
 
 import com.cloud.apim.otoroshi.extensions.waf.entities.{BotPolicy, BotRule, CanaryToken, HoneypotPolicy}
+import play.api.Logger
+
+import java.io.ByteArrayOutputStream
+import java.net.{DatagramPacket, DatagramSocket, InetAddress}
+import scala.concurrent.duration.DurationInt
 
 class BotCatalogSuite extends munit.FunSuite {
 
@@ -142,5 +147,102 @@ class HoneypotPolicySuite extends munit.FunSuite {
     val back = HoneypotPolicy.format.reads(HoneypotPolicy.format.writes(p)).get
     assertEquals(back, p)
     assert(back.bans)
+  }
+}
+
+/** Whether a crawler is what it says, against a name server that answers, denies, fails or keeps quiet. */
+class BotVerifierSuite extends munit.FunSuite {
+
+  private val googlebot = BotCatalog.all.find(_.name == "googlebot").get
+  private val crawler   = "66.249.66.1"
+  private val ptr       = "1.66.249.66.in-addr.arpa"
+
+  private sealed trait Answer
+  private case class Records(values: String*) extends Answer
+  private case class Code(value: Int)         extends Answer
+  private case object Silence                 extends Answer
+
+  /** A name server over UDP, asked by the resolver the extension uses. A name it does not know does not exist. */
+  private final class NameServer(zone: Map[(String, String), Answer]) {
+    private val socket = new DatagramSocket(0, InetAddress.getLoopbackAddress)
+    private val thread = new Thread(() => {
+      while (!socket.isClosed) {
+        try {
+          val packet = new DatagramPacket(new Array[Byte](512), 512)
+          socket.receive(packet)
+          val query  = packet.getData.take(packet.getLength)
+          var labels = Seq.empty[String]
+          var at     = 12
+          while (query(at) != 0) { labels = labels :+ new String(query, at + 1, query(at).toInt); at += query(at) + 1 }
+          val kind   = query(at + 2).toInt match { case 1 => "A"; case 12 => "PTR"; case 28 => "AAAA"; case o => o.toString }
+          val out    = new ByteArrayOutputStream()
+          def reply(code: Int, values: Seq[String]): Unit = {
+            out.write(query, 0, 2)
+            out.write(Array[Byte](0x81.toByte, (0x80 | code).toByte, 0, 1, 0, values.size.toByte, 0, 0, 0, 0))
+            out.write(query, 12, at + 5 - 12)
+            values.foreach { value =>
+              val data = if (kind == "PTR") value.split('.').flatMap(l => l.length.toByte +: l.getBytes) :+ 0.toByte else InetAddress.getByName(value).getAddress
+              out.write(Array[Byte](0xc0.toByte, 12) ++ query.slice(at + 1, at + 5) ++ Array[Byte](0, 0, 0, 60, 0, data.length.toByte) ++ data)
+            }
+            socket.send(new DatagramPacket(out.toByteArray, out.size, packet.getSocketAddress))
+          }
+          zone.getOrElse((labels.mkString("."), kind), Code(3)) match {
+            case Records(values*) => reply(0, values)
+            case Code(value)      => reply(value, Seq.empty)
+            case Silence          => ()
+          }
+        } catch { case _: Throwable => () }
+      }
+    })
+    thread.setDaemon(true)
+    thread.start()
+    def url: String  = s"dns://127.0.0.1:${socket.getLocalPort}"
+    def stop(): Unit = socket.close()
+  }
+
+  private def verdict(zone: ((String, String), Answer)*)(ip: String): BotVerdict = {
+    val server   = new NameServer(zone.toMap)
+    val settings = BotVerificationSettings(timeout = 200.millis)
+    val verifier = new BotVerifier(() => settings, Logger("bot-suite"), server.url)
+    try {
+      assertEquals(verifier.check(ip, googlebot), BotVerdict.Unknown, "the first request does not wait")
+      val deadline = System.currentTimeMillis() + 10000L
+      while (verifier.cached == 0 && System.currentTimeMillis() < deadline) Thread.sleep(20)
+      assertEquals(verifier.cached, 1, "the lookup did not end")
+      verifier.check(ip, googlebot)
+    } finally server.stop()
+  }
+
+  private val name  = "crawl-66-249-66-1.googlebot.com"
+  private val named = (ptr, "PTR") -> Records(name)
+
+  test("a crawler whose name comes back to its address is verified") {
+    assertEquals(verdict(named, (name, "A") -> Records(crawler))(crawler), BotVerdict.Verified)
+    val v6 = "2001:4860:4801:10::1"
+    val r6 = "1.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.1.0.0.1.0.8.4.0.6.8.4.1.0.0.2.ip6.arpa"
+    assertEquals(verdict((r6, "PTR") -> Records(name), (name, "AAAA") -> Records(v6))(v6), BotVerdict.Verified)
+  }
+
+  test("no name, the name of someone else, or a name that does not come back, is an impersonator") {
+    assertEquals(verdict()(crawler), BotVerdict.Impersonator, "there is no such name")
+    assertEquals(verdict((ptr, "PTR") -> Records())(crawler), BotVerdict.Impersonator, "the name has no such record")
+    assertEquals(verdict((ptr, "PTR") -> Records("vps-1.example.com"))(crawler), BotVerdict.Impersonator)
+    assertEquals(verdict(named, (name, "A") -> Records("192.0.2.1"))(crawler), BotVerdict.Impersonator)
+    assertEquals(verdict(named)(crawler), BotVerdict.Impersonator, "a name anyone can put on their own address")
+  }
+
+  test("a name server that fails or keeps quiet accuses nobody") {
+    assertEquals(verdict((ptr, "PTR") -> Code(2))(crawler), BotVerdict.Unknown)
+    assertEquals(verdict((ptr, "PTR") -> Code(5))(crawler), BotVerdict.Unknown)
+    assertEquals(verdict((ptr, "PTR") -> Silence)(crawler), BotVerdict.Unknown)
+    assertEquals(verdict(named, (name, "A") -> Code(2))(crawler), BotVerdict.Unknown)
+    assertEquals(verdict(named, (name, "A") -> Silence)(crawler), BotVerdict.Unknown)
+  }
+
+  test("a name that is not one is never looked up") {
+    // a lookup of a url would leave the DNS for the protocol of the url
+    val url = "ldap://127.0.0.1/a.googlebot.com"
+    assertEquals(verdict((ptr, "PTR") -> Records(url))(crawler), BotVerdict.Impersonator)
+    assertEquals(verdict()("not-an-address"), BotVerdict.Unknown)
   }
 }

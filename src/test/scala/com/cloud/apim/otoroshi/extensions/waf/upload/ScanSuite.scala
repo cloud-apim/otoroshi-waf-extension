@@ -136,6 +136,48 @@ class ScanSuite extends munit.FunSuite {
     } finally icap.stop()
   }
 
+  /** A server that never answers 204: it sends content back, whole or not, chunked as ICAP wants it. */
+  private def sendingBack(content: Array[Byte] => Array[Byte], headers: String = "", end: String = "0\r\n\r\n"): FakeServer = new FakeServer(
+    readIcap,
+    request => {
+      val text = new String(request, StandardCharsets.ISO_8859_1)
+      // what was sent, out of its chunks: after the ICAP head and the encapsulated http one
+      val sent = new ByteArrayOutputStream()
+      var at   = text.indexOf("\r\n\r\n", text.indexOf("\r\n\r\n") + 4) + 4
+      var size = Integer.parseInt(text.substring(at, text.indexOf("\r\n", at)), 16)
+      while (size > 0) {
+        at = text.indexOf("\r\n", at) + 2
+        sent.write(request, at, size)
+        at += size + 2
+        size = Integer.parseInt(text.substring(at, text.indexOf("\r\n", at)), 16)
+      }
+      val http   = "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\n\r\n"
+      // in chunks of its own size, not in the ones it received
+      val chunks = content(sent.toByteArray).grouped(1000).map(c => s"${c.length.toHexString};ext=1\r\n${new String(c, StandardCharsets.ISO_8859_1)}\r\n").mkString
+      Some(s"ICAP/1.0 200 OK\r\n${headers}Encapsulated: res-hdr=0, res-body=${http.length}\r\n\r\n$http$chunks$end")
+    }
+  )
+
+  private def icapScan(server: FakeServer, bytes: ByteString): ScanVerdict =
+    try await(new MalwareScanners.Icap("127.0.0.1", server.port, "avscan", "respmod", 5.seconds).scan(file(bytes)))
+    finally server.stop()
+
+  test("ICAP: a 200 that sends the same file back is clean, even past what is read of a head") {
+    assertEquals(icapScan(sendingBack(identity), ByteString("hello")), ScanVerdict.Clean)
+    assertEquals(icapScan(sendingBack(identity), ByteString(Array.tabulate(200 * 1024)(i => (i % 251).toByte))), ScanVerdict.Clean)
+    assertEquals(icapScan(sendingBack(identity), ByteString.empty), ScanVerdict.Clean)
+  }
+
+  test("ICAP: a 200 is a threat when a header says so, or when the file does not come back as it was") {
+    val unnamed = ScanVerdict.Infected("a threat the scanner did not name")
+    assertEquals(icapScan(sendingBack(identity, "X-Virus-ID: Eicar\r\n"), ByteString("hello")), ScanVerdict.Infected("Eicar"))
+    assertEquals(icapScan(sendingBack(_ => "blocked by your antivirus".getBytes), ByteString("hello")), unnamed)
+    assertEquals(icapScan(sendingBack(_.dropRight(1)), ByteString("hello")), unnamed)
+    // the way c-icap stops a large file it had begun to send back
+    assertEquals(icapScan(sendingBack(identity, end = ""), ByteString("hello")), unnamed)
+    assertEquals(icapScan(new FakeServer(readIcap, _ => Some("ICAP/1.0 200 OK\r\nEncapsulated: res-hdr=0, null-body=19\r\n\r\nHTTP/1.1 403 No\r\n\r\n")), ByteString("hello")), unnamed)
+  }
+
   test("ICAP answers are read from their status line and the headers antivirus servers set") {
     assertEquals(MalwareScanners.icapVerdict("ICAP/1.0 204 No Content\r\n\r\n"), ScanVerdict.Clean)
     assertEquals(MalwareScanners.icapVerdict("ICAP/1.0 200 OK\r\nX-Virus-ID: Win.Test.EICAR_HDB-1\r\n\r\n"), ScanVerdict.Infected("Win.Test.EICAR_HDB-1"))

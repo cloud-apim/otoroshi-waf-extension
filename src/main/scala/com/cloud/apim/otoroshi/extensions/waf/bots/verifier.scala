@@ -1,12 +1,16 @@
 package com.cloud.apim.otoroshi.extensions.waf.bots
 
+import com.cloud.apim.otoroshi.extensions.waf.reputation.{IpParser, RblQuery}
 import play.api.Logger
 
-import java.net.InetAddress
+import java.net.{Inet4Address, InetAddress}
 import java.util.concurrent.Executors
+import javax.naming.NameNotFoundException
+import javax.naming.directory.InitialDirContext
 import scala.collection.concurrent.TrieMap
 import scala.concurrent.duration.{DurationInt, FiniteDuration}
 import scala.concurrent.{ExecutionContext, Future}
+import scala.jdk.CollectionConverters.*
 import scala.util.Try
 
 sealed trait BotVerdict { def name: String }
@@ -35,8 +39,10 @@ final case class BotVerificationSettings(
  * next request from that caller has the answer. That is the right trade: a crawler makes thousands
  * of requests, so being one request late costs nothing, and a per-request DNS round trip would cost
  * everything.
+ *
+ * `nameServer` is where to ask, the servers of the system by default.
  */
-class BotVerifier(settings: () => BotVerificationSettings, logger: Logger) {
+class BotVerifier(settings: () => BotVerificationSettings, logger: Logger, nameServer: String = "dns:") {
 
   private given ExecutionContext =
     ExecutionContext.fromExecutor(Executors.newFixedThreadPool(4, r => {
@@ -67,7 +73,7 @@ class BotVerifier(settings: () => BotVerificationSettings, logger: Logger) {
   private def schedule(ip: String, sig: BotSignature, key: String, current: BotVerificationSettings): Unit = {
     if (inFlight.putIfAbsent(key, true).isEmpty) {
       Future {
-        val verdict = resolve(ip, sig)
+        val verdict = resolve(ip, sig, current.timeout)
         val ttl     = if (verdict == BotVerdict.Verified) current.positiveTtl else current.negativeTtl
         cache.put(key, (verdict, System.currentTimeMillis() + ttl.toMillis))
         if (verdict == BotVerdict.Impersonator) {
@@ -79,27 +85,48 @@ class BotVerifier(settings: () => BotVerificationSettings, logger: Logger) {
     }
   }
 
-  private def resolve(ip: String, sig: BotSignature): BotVerdict = {
+  private def resolve(ip: String, sig: BotSignature, timeout: FiniteDuration): BotVerdict = {
     Try {
-      val address  = InetAddress.getByName(ip)
-      val hostname = address.getCanonicalHostName
-      // getCanonicalHostName hands back the address itself when there is no ptr record
-      if (hostname == ip || hostname.isEmpty) BotVerdict.Impersonator
-      else {
-        val host    = hostname.toLowerCase.stripSuffix(".")
-        val claimed = sig.rdnsSuffixes.exists(suffix => host.endsWith(suffix.toLowerCase.stripSuffix(".")))
-        if (!claimed) BotVerdict.Impersonator
-        else {
-          // forward confirm: the name must come back to the address that presented it
-          val forward = InetAddress.getAllByName(hostname).map(_.getHostAddress).toSet
-          if (forward.contains(address.getHostAddress)) BotVerdict.Verified else BotVerdict.Impersonator
-        }
-      }
+      val v4      = IpParser.parseV4(ip).isDefined
+      // only an address is asked about, never a name a caller would have sent for one
+      val reverse = RblQuery.name(ip, if (v4) "in-addr.arpa" else "ip6.arpa").getOrElse(throw new IllegalArgumentException(s"$ip is not an address"))
+      val names   = records(reverse, "PTR", timeout).map(_.toLowerCase.stripSuffix("."))
+      val claimed = names.filter(host => sig.rdnsSuffixes.exists(suffix => host.endsWith(suffix.toLowerCase.stripSuffix("."))))
+      // forward confirm: the name must come back to the address that presented it
+      val address = InetAddress.getByName(ip)
+      val family  = if (address.isInstanceOf[Inet4Address]) "A" else "AAAA"
+      if (claimed.exists(host => records(host, family, timeout).map(InetAddress.getByName).contains(address))) BotVerdict.Verified
+      else BotVerdict.Impersonator
     }.getOrElse {
       // a dns failure is not evidence of impersonation — say nothing rather than accuse
       BotVerdict.Unknown
     }
   }
+
+  /**
+   * What the DNS has for a name: empty when it answers that there is nothing, an exception when it does
+   * not answer. `InetAddress` cannot be asked, it gives the address back in both cases.
+   */
+  private def records(name: String, kind: String, timeout: FiniteDuration): Seq[String] =
+    // a reverse record holds whatever its owner wrote, and JNDI follows a name that is a url out of the DNS
+    if (!RblQuery.validZone(name)) Seq.empty
+    else {
+      val context = new InitialDirContext(
+        new java.util.Hashtable[String, String](
+          Map(
+            "java.naming.factory.initial"         -> "com.sun.jndi.dns.DnsContextFactory",
+            "java.naming.provider.url"            -> nameServer,
+            // doubled at each try
+            "com.sun.jndi.dns.timeout.initial"    -> timeout.toMillis.toString,
+            "com.sun.jndi.dns.timeout.retries"    -> "2"
+          ).asJava
+        )
+      )
+      try
+        Option(context.getAttributes(name, Array(kind)).get(kind)).toSeq.flatMap(_.getAll.asScala.map(_.toString))
+      catch { case _: NameNotFoundException => Seq.empty }
+      finally context.close()
+    }
 
   def cached: Int = cache.size
 
