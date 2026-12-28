@@ -1,5 +1,6 @@
 package com.cloud.apim.otoroshi.extensions.waf.feeds
 
+import com.cloud.apim.otoroshi.extensions.waf.access.Reader
 import com.cloud.apim.otoroshi.extensions.waf.entities.{RuleFeed, WafRuleset}
 import com.cloud.apim.otoroshi.extensions.waf.reputation.{EnvHttpClient, HttpCall}
 import com.cloud.apim.seclang.impl.engine.SecLangEngine
@@ -433,9 +434,9 @@ final class RuleFeedModule(
       }
   }
 
-  def statuses(): Future[JsValue] =
+  def statuses(reader: Reader): Future[JsValue] =
     Future
-      .sequence(states.allRuleFeeds().map(feed => state(feed.id).map(s => Json.obj("id" -> feed.id, "name" -> feed.name, "state" -> s.summary))))
+      .sequence(states.allRuleFeeds().filter(reader.reads).map(feed => state(feed.id).map(s => Json.obj("id" -> feed.id, "name" -> feed.name, "state" -> s.summary))))
       .map(JsArray(_))
 
   // -----------------------------------------------------------------------------------------------
@@ -469,7 +470,7 @@ final class RuleFeedModule(
       method = "GET",
       path = s"$basePath/_status",
       wantsBody = false,
-      handle = (_, _, _, _) => statuses().map(s => Results.Ok(Json.obj("feeds" -> s)))
+      handle = (_, _, user, _) => statuses(Reader.of(user)).map(s => Results.Ok(Json.obj("feeds" -> s)))
     ),
     AdminExtensionBackofficeAuthRoute(
       method = "POST",

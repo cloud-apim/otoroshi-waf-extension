@@ -441,6 +441,7 @@ class SecurityDashboardPage extends Component {
     bans: [],
     incidents: [],
     allowlist: [],
+    allowlistError: null,
     error: null,
     boardError: null,
     notice: null,
@@ -483,6 +484,7 @@ class SecurityDashboardPage extends Component {
           bans: (bans && bans.bans) || [],
           incidents: (incidents && incidents.incidents) || [],
           allowlist: (allowlist && allowlist.entries) || [],
+          allowlistError: (allowlist && allowlist.error && (allowlist.error_description || allowlist.error)) || null,
           // kept apart from `error`: this one is about the board, and the periodic reload must not
           // wipe the refusal an operator has just been told about
           boardError: (incidents && incidents.error) || null,
@@ -988,7 +990,9 @@ class SecurityDashboardPage extends Component {
           'the WAF and the response engine still apply. To exempt a caller from the fabric entirely, use a ' +
           "threat policy's exemptions instead."
       ),
-      entries.length === 0
+      this.state.allowlistError
+        ? suiteNotice('none', 'neutral', 'The allowlist is not shown: ' + this.state.allowlistError + '.')
+        : entries.length === 0
         ? suiteNotice('none', 'neutral', 'Nothing is allowlisted.')
         : React.createElement(
             'div',

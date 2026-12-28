@@ -1,5 +1,6 @@
 package otoroshi_plugins.com.cloud.apim.otoroshi.extensions.waf
 
+import com.cloud.apim.otoroshi.extensions.waf.access.Reader
 import com.cloud.apim.otoroshi.extensions.waf.access.BackofficeAccess
 import com.cloud.apim.otoroshi.extensions.waf.entities.*
 import com.cloud.apim.otoroshi.extensions.waf.reputation.ReputationModule
@@ -748,7 +749,7 @@ class CloudApimWafExtension(val env: Env) extends AdminExtension {
       method = "POST",
       path = "/extensions/cloud-apim/extensions/waf/utils/_compile",
       wantsBody = true,
-      handle = (_, _, _, body) => handleCompile(body)
+      handle = (_, _, user, body) => handleCompile(body, Reader.of(user)(using env))
     ),
     AdminExtensionBackofficeAuthRoute(
       method = "POST",
@@ -760,17 +761,18 @@ class CloudApimWafExtension(val env: Env) extends AdminExtension {
       method = "POST",
       path = "/extensions/cloud-apim/extensions/waf/utils/_rules",
       wantsBody = true,
-      handle = (_, _, _, body) => handleDescribeRules(body)
+      handle = (_, _, user, body) => handleDescribeRules(body, Reader.of(user)(using env))
     ),
   ) ++ reputation.backofficeAuthRoutes() ++ security.backofficeAuthRoutes() ++ tuning.backofficeAuthRoutes() ++ learning.backofficeAuthRoutes() ++ feeds.backofficeAuthRoutes() ++ studio.backofficeRoutes
 
-  def handleCompile(body: Option[Source[ByteString, ?]]): Future[Result] = {
+  def handleCompile(body: Option[Source[ByteString, ?]], reader: Reader): Future[Result] = {
     given ExecutionContext = env.otoroshiExecutionContext
     given Materializer     = env.otoroshiMaterializer
     (body match {
       case None => Results.Ok(Json.obj("done" -> false, "error" -> "no body")).vfuture
       case Some(bodySource) => bodySource.runFold(ByteString.empty)(_ ++ _).map { bodyRaw =>
-        Results.Ok(compileReport(bodyRaw.utf8String.parseJson))
+        // a ruleset the reader may not read is one it does not know: an error quotes the rules
+        Results.Ok(compileReport(bodyRaw.utf8String.parseJson, id => states.ruleset(id).filter(reader.reads)))
       }
     }).recover {
       case e: Throwable => {
@@ -787,7 +789,7 @@ class CloudApimWafExtension(val env: Env) extends AdminExtension {
    * the inline rules — and it is checked element by element, presets included, the way the engine
    * reads it. Then the engine is built for real: what passes here is what a route would load.
    */
-  def compileReport(bodyJson: JsValue): JsObject = {
+  def compileReport(bodyJson: JsValue, ruleset: String => Option[WafRuleset] = states.ruleset): JsObject = {
     val draft    = CloudApimWafConfig(
       id = "_compile",
       name = "_compile",
@@ -795,7 +797,7 @@ class CloudApimWafExtension(val env: Env) extends AdminExtension {
       rules = bodyJson.select("rules").asOpt[Seq[String]].getOrElse(Seq.empty),
       crs = CrsSettings.read(bodyJson.select("crs").asOpt[JsValue].getOrElse(Json.obj()))
     )
-    val composed = WafRuleComposition.compose(draft, states.ruleset)
+    val composed = WafRuleComposition.compose(draft, ruleset)
     val problems = com.cloud.apim.otoroshi.extensions.waf.rules.RuleCheck.check(composed.labelled, presetExists)
     val built    =
       if (problems.nonEmpty) Left(problems.map(_.text).mkString("\n"))
@@ -826,7 +828,7 @@ class CloudApimWafExtension(val env: Env) extends AdminExtension {
    * Batched, because a trail shows dozens of ids at once. An id no ruleset of the install defines is
    * simply absent from the answer.
    */
-  def handleDescribeRules(body: Option[Source[ByteString, ?]]): Future[Result] = {
+  def handleDescribeRules(body: Option[Source[ByteString, ?]], reader: Reader): Future[Result] = {
     given ExecutionContext = env.otoroshiExecutionContext
     given Materializer     = env.otoroshiMaterializer
     body match {
@@ -838,7 +840,7 @@ class CloudApimWafExtension(val env: Env) extends AdminExtension {
             case JsString(s) => s.trim.toIntOption
             case _           => None
           }.distinct.take(1000)
-          val results = com.cloud.apim.otoroshi.extensions.waf.rules.RuleCatalog.describe(ids, states.allRulesets(), states.allConfigs())
+          val results = com.cloud.apim.otoroshi.extensions.waf.rules.RuleCatalog.describe(ids, states.allRulesets().filter(reader.reads), states.allConfigs().filter(reader.reads))
           Results.Ok(Json.obj("done" -> true, "results" -> JsObject(results.map { case (id, info) => id.toString -> info.json })))
         }
     }

@@ -134,18 +134,21 @@ class BackofficeAccessIT extends munit.FunSuite {
     ).foreach(w => assert(writes.contains(w), s"$w is not treated as a write"))
   }
 
-  test("forgetting a score needs a super admin, reading one does not") {
-    val ledger = routes.find(_.path.endsWith("/security/_ledger")).get
-    def ledgerCall(cookies: Seq[WSCookie], forget: Boolean): WSResponse = Gateway.await(
+  test("what holds on every route at once is read by a super admin") {
+    val ledger    = routes.find(_.path.endsWith("/security/_ledger")).get
+    val allowlist = routes.find(_.path.endsWith("/security/_allowlist")).get
+    Seq(ledger, allowlist).foreach { route =>
+      assertEquals(call(route, tenantCookies).status, 403, route.path)
+      assertEquals(call(route, superCookies).status, 200, route.path)
+    }
+    val forget = Gateway.await(
       Gateway.ws
         .url(s"http://127.0.0.1:${Gateway.port}${ledger.path}")
         .withHttpHeaders("Host" -> Gateway.instance.env.backOfficeHost, "Content-Type" -> "application/json")
-        .withCookies(cookies*)
-        .post(Json.stringify(Json.obj("ref" -> "ip:203.0.113.251", "forget" -> forget)))
+        .withCookies(superCookies*)
+        .post(Json.stringify(Json.obj("ref" -> "ip:203.0.113.251", "forget" -> true)))
     )
-    assertEquals(ledgerCall(tenantCookies, forget = false).status, 200)
-    assertEquals(ledgerCall(tenantCookies, forget = true).status, 403)
-    assertEquals(ledgerCall(superCookies, forget = true).status, 200)
+    assertEquals(forget.status, 200)
   }
 
   test("a super admin is let through, and a write has to be sent as json") {

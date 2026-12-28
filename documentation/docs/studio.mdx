@@ -286,8 +286,11 @@ entity.
 The studio goes through the backoffice session, with the rights of the person signed in: every page
 is shown to everyone, and the admin API decides what each person may actually do there.
 
-- **Reading** needs a backoffice session. The routes you may not read are left out of what the
-  studio lists, and counted.
+- **Reading** needs a backoffice session, and shows what is about the routes and the entities you may
+  read: the bans and the incidents of the callers seen on your routes, with only how much they did
+  elsewhere, the matches, the reports, the state of your feeds. The routes you may not read are left
+  out of what the studio lists, and counted. The allowlist and the scores, which are about no route in
+  particular, are read by a super admin.
 - **The table** is written where you may write what the change reaches: every route whose workspace
   or protection it changes, and every route the rules it edits claim. A change that reaches no route
   yet — a rule that claims nothing — needs an admin of the tenant, since whatever route comes to match

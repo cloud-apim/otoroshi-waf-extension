@@ -1,5 +1,6 @@
 package com.cloud.apim.otoroshi.extensions.waf.reputation
 
+import com.cloud.apim.otoroshi.extensions.waf.access.Reader
 import com.cloud.apim.otoroshi.extensions.waf.entities.*
 import org.apache.pekko.actor.Cancellable
 import org.apache.pekko.stream.Materializer
@@ -322,7 +323,7 @@ class ReputationModule(env: Env, extensionId: AdminExtensionId, configuration: C
       method = "GET",
       path = s"$basePath/_status",
       wantsBody = false,
-      handle = (_, _, _, _) => status().map(s => Results.Ok(s))
+      handle = (_, _, user, _) => status(Reader.of(user)(using env)).map(s => Results.Ok(s))
     ),
     AdminExtensionBackofficeAuthRoute(
       method = "POST",
@@ -346,7 +347,7 @@ class ReputationModule(env: Env, extensionId: AdminExtensionId, configuration: C
       method = "POST",
       path = s"$basePath/_lookup",
       wantsBody = true,
-      handle = (_, _, _, body) => withJsonBody(body)(handleLookup)
+      handle = (_, _, user, body) => withJsonBody(body)(handleLookup(Reader.of(user)(using env), _))
     ),
     AdminExtensionBackofficeAuthRoute(
       method = "POST",
@@ -366,18 +367,18 @@ class ReputationModule(env: Env, extensionId: AdminExtensionId, configuration: C
    * The state of every source. The urls are read from the store, where they hold a reference to a vault
    * and not the secret it stands for.
    */
-  private def status(): Future[JsValue] = {
+  private def status(reader: Reader): Future[JsValue] = {
     given Env = env
     for {
       feeds    <- datastores.threatFeedDatastore.findAll()
       asn      <- datastores.asnDatabaseDatastore.findAll()
       geo      <- datastores.geoDatabaseDatastore.findAll()
       bouncers <- datastores.crowdSecBouncerDatastore.findAll()
-    } yield statusWith((feeds.map(f => f.id -> f.url) ++ asn.map(d => d.id -> d.url) ++ geo.map(d => d.id -> d.url) ++ bouncers.map(b => b.id -> b.lapiUrl)).toMap)
+    } yield statusWith((feeds.map(f => f.id -> f.url) ++ asn.map(d => d.id -> d.url) ++ geo.map(d => d.id -> d.url) ++ bouncers.map(b => b.id -> b.lapiUrl)).toMap, reader)
   }
 
-  private def statusWith(stored: Map[String, String]): JsValue = {
-    val feeds = states.allThreatFeeds().map { feed =>
+  private def statusWith(stored: Map[String, String], reader: Reader): JsValue = {
+    val feeds = states.allThreatFeeds().filter(reader.reads).map { feed =>
       val snapshot = states.registry.snapshot(feed.id)
       Json.obj(
         "id"       -> feed.id,
@@ -392,7 +393,7 @@ class ReputationModule(env: Env, extensionId: AdminExtensionId, configuration: C
         "previous" -> states.registry.previousSnapshot(feed.id).map(_.json).getOrElse(JsNull).asValue
       )
     }
-    val asn = states.allAsnDatabases().map { db =>
+    val asn = states.allAsnDatabases().filter(reader.reads).map { db =>
       Json.obj(
         "id"       -> db.id,
         "name"     -> db.name,
@@ -401,7 +402,7 @@ class ReputationModule(env: Env, extensionId: AdminExtensionId, configuration: C
         "snapshot" -> states.registry.asnSnapshot(db.id).map(_.json).getOrElse(JsNull).asValue
       )
     }
-    val geo = states.allGeoDatabases().map { db =>
+    val geo = states.allGeoDatabases().filter(reader.reads).map { db =>
       Json.obj(
         "id"       -> db.id,
         "name"     -> db.name,
@@ -410,7 +411,7 @@ class ReputationModule(env: Env, extensionId: AdminExtensionId, configuration: C
         "snapshot" -> states.registry.geoSnapshot(db.id).map(s => geoJson(s, stored.get(db.id))).getOrElse(JsNull).asValue
       )
     }
-    val bouncers = states.allCrowdSecBouncers().map { bouncer =>
+    val bouncers = states.allCrowdSecBouncers().filter(reader.reads).map { bouncer =>
       Json.obj(
         "id"            -> bouncer.id,
         "name"          -> bouncer.name,
@@ -491,13 +492,23 @@ class ReputationModule(env: Env, extensionId: AdminExtensionId, configuration: C
     }
   }
 
-  private def handleLookup(body: JsValue): Future[Result] = {
+  /** What the lists the reader may read say of an address. */
+  private def handleLookup(reader: Reader, body: JsValue): Future[Result] = {
     body.select("ip").asOptString.map(_.trim).filter(_.nonEmpty) match {
       case None     => Results.Ok(Json.obj("done" -> false, "error" -> "no ip provided")).vfuture
       case Some(ip) =>
         val feedIds    = body.select("feeds").asOpt[Seq[String]].getOrElse(Seq.empty)
         val bouncerIds = body.select("crowdsec").asOpt[Seq[String]].getOrElse(Seq.empty)
-        Results.Ok(Json.obj("done" -> true, "verdict" -> lookup(ip, feedIds, bouncerIds).json)).vfuture
+        val verdict    =
+          if (reader.all) lookup(ip, feedIds, bouncerIds)
+          else
+            states.registry.lookup(
+              ip,
+              states.allThreatFeeds().filter(f => f.enabled && (feedIds.isEmpty || feedIds.contains(f.id)) && reader.reads(f)),
+              states.allCrowdSecBouncers().filter(b => b.enabled && (bouncerIds.isEmpty || bouncerIds.contains(b.id)) && reader.reads(b)),
+              states.allAsnDatabases().filter(db => db.enabled && reader.reads(db))
+            )
+        Results.Ok(Json.obj("done" -> true, "verdict" -> verdict.json)).vfuture
     }
   }
 

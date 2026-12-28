@@ -1,5 +1,6 @@
 package com.cloud.apim.otoroshi.extensions.waf.learning
 
+import com.cloud.apim.otoroshi.extensions.waf.access.Reader
 import com.cloud.apim.otoroshi.extensions.waf.security.SharedStateStore
 import com.cloud.apim.otoroshi.extensions.waf.tuning.*
 import com.cloud.apim.seclang.impl.engine.SecLangEngine
@@ -143,7 +144,7 @@ class LearningModule(
   private def modeOf(rules: Seq[String]) =
     Try(engineOf(rules).program.mode).toOption.flatten
 
-  def report(configRef: String): Future[Either[String, LearningReport]] =
+  def report(configRef: String, reads: Option[String => Boolean] = None): Future[Either[String, LearningReport]] =
     states.config(configRef) match {
       case None         => Left("unknown waf config").vfuture
       case Some(config) =>
@@ -151,7 +152,7 @@ class LearningModule(
           val rules = states.rulesFor(config)
           Right(
             LearningReporter.build(
-              snapshot = snapshot,
+              snapshot = reads.fold(snapshot)(snapshot.narrowed),
               rules = rules,
               mode = modeOf(rules),
               configBlocking = config.block,
@@ -207,10 +208,11 @@ class LearningModule(
     case Some(ref) => aggregator.discard(ref).map(_ => Results.Ok(Json.obj("done" -> true)))
   }
 
-  private def handleReport(json: JsValue): Future[Result] = configRefOf(json) match {
-    case None      => Results.BadRequest(Json.obj("error" -> "no config_ref")).vfuture
-    case Some(ref) =>
-      report(ref).map {
+  private def handleReport(json: JsValue, reader: Reader): Future[Result] = configRefOf(json) match {
+    case None                                                     => Results.BadRequest(Json.obj("error" -> "no config_ref")).vfuture
+    case Some(ref) if states.config(ref).exists(!reader.reads(_)) => Results.BadRequest(Json.obj("error" -> "unknown waf config")).vfuture
+    case Some(ref)                                                =>
+      report(ref, Option.when(!reader.all)(id => reader.routeIds.contains(id))).map {
         case Left(err)     => Results.BadRequest(Json.obj("error" -> err))
         case Right(report) =>
           Results.Ok(
@@ -302,7 +304,7 @@ class LearningModule(
       method = "POST",
       path = s"$basePath/_report",
       wantsBody = true,
-      handle = (_, _, _, body) => withJsonBody(body)(handleReport)
+      handle = (_, _, user, body) => withJsonBody(body)(handleReport(_, Reader.of(user)))
     ),
     AdminExtensionBackofficeAuthRoute(
       method = "POST",
@@ -314,14 +316,14 @@ class LearningModule(
       method = "GET",
       path = s"$basePath/_running",
       wantsBody = false,
-      handle = (_, _, _, _) =>
+      handle = (_, _, user, _) =>
         Results
           .Ok(
             Json.obj(
               "node"    -> nodeId,
               // per node on purpose: a window is started on the cluster but each node runs its own
               // accumulation, and saying otherwise would hide a node that missed the start
-              "running" -> JsArray(states.allConfigs().map(_.id).filter(aggregator.isRunning).map(JsString.apply))
+              "running" -> JsArray(states.allConfigs().filter(Reader.of(user).reads).map(_.id).filter(aggregator.isRunning).map(JsString.apply))
             )
           )
           .vfuture

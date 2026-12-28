@@ -180,6 +180,10 @@ POST /extensions/cloud-apim/extensions/waf/learning/_report
 { "config_ref": "waf-config_x" }
 ```
 
+Whoever may read the configuration gets the entries counted on the routes they may read. An entry
+counted on others too comes without its `samples`, and the totals of the `run` are the ones of the
+configuration.
+
 ```json
 {
   "run": { "requests": 41203, "matched": 380, "would_block": 96, "would_block_rate": 0.0023, "duration_millis": 604800000 },
@@ -249,7 +253,9 @@ A non-null `snapshot.error`, or a `store.last_error`, means protection is degrad
 
 ## Security fabric endpoints
 
-All under `/extensions/cloud-apim/extensions/waf/security`, backoffice-authenticated.
+All under `/extensions/cloud-apim/extensions/waf/security`, backoffice-authenticated. What is read is
+narrowed to the routes and the entities the person signed in may read; `/_allowlist` and `/_ledger`
+need a super admin, and so does what writes.
 
 | Method | Path | Body | Purpose |
 |---|---|---|---|
@@ -284,7 +290,8 @@ All under `/extensions/cloud-apim/extensions/waf/security`, backoffice-authentic
 any other kind is refused.
 
 The API report is also served by the admin API, for an admin api key, at
-`GET /api/extensions/cloud-apim/waf/api/_report` with the same parameters: what a CI asks.
+`GET /api/extensions/cloud-apim/waf/api/_report` with the same parameters: what a CI asks. It is about
+the routes the rights of the key let it read.
 
 Two of these answer `done: false` for outcomes that are decisions rather than failures, and say
 which: `/_ban` returns `{"done":false,"refused":"allowlisted","allowlist":{…}}` when the identity is

@@ -27,10 +27,28 @@ final case class LearningEntry(
     wouldBlock: Long,
     firstSeen: Long,
     lastSeen: Long,
-    samples: Seq[String]
+    samples: Seq[String],
+    /** Every route it was counted on, the one above being only the first. */
+    routes: Set[String] = Set.empty
 ) {
 
   def key: String = LearningEntry.keyOf(ruleId, target, path)
+
+  /**
+   * What is left of it for who may read some of the routes only.
+   *
+   * Counted on none of them, nothing. On one of them and on another too, the values are left out,
+   * since nothing tells which route they were sent to.
+   */
+  def narrowed(reads: String => Boolean): Option[LearningEntry] = {
+    val (mine, others) = (routes ++ routeId).partition(reads)
+    if (mine.isEmpty) None
+    else if (others.isEmpty) Some(this)
+    else {
+      val known = routeId.exists(mine.contains)
+      Some(copy(routes = mine, samples = Seq.empty, routeId = routeId.filter(_ => known), routeName = routeName.filter(_ => known)))
+    }
+  }
 
   /** Two nodes' views of the same group, added up. */
   def merge(other: LearningEntry): LearningEntry = copy(
@@ -43,7 +61,8 @@ final case class LearningEntry(
     msg = msg.orElse(other.msg),
     paranoia = paranoia.orElse(other.paranoia),
     routeId = routeId.orElse(other.routeId),
-    routeName = routeName.orElse(other.routeName)
+    routeName = routeName.orElse(other.routeName),
+    routes = LearningEntry.bounded(routes ++ other.routes)
   )
 
   def json: JsValue = Json.obj(
@@ -60,13 +79,19 @@ final case class LearningEntry(
     "would_block" -> wouldBlock,
     "first_seen"  -> firstSeen,
     "last_seen"   -> lastSeen,
-    "samples"     -> samples
+    "samples"     -> samples,
+    "routes"      -> routes.toSeq.sorted
   )
 }
 
 object LearningEntry {
 
   val maxSamples: Int = 3
+
+  // past this many routes the entry is one of the whole gateway: "*" is the id of none, so nobody reads all of them
+  private val maxRoutes: Int                       = 64
+  private def bounded(all: Set[String]): Set[String] =
+    if (all.size <= maxRoutes) all else (all - "*").toSeq.sorted.take(maxRoutes - 1).toSet + "*"
 
   def keyOf(ruleId: Int, target: Option[MatchedTarget], path: String): String =
     s"$ruleId|${target.map(_.full).getOrElse("-")}|$path"
@@ -107,7 +132,8 @@ object LearningEntry {
         wouldBlock = (json \ "would_block").asOpt[Long].getOrElse(0L),
         firstSeen = (json \ "first_seen").asOpt[Long].getOrElse(0L),
         lastSeen = (json \ "last_seen").asOpt[Long].getOrElse(0L),
-        samples = (json \ "samples").asOpt[Seq[String]].getOrElse(Seq.empty)
+        samples = (json \ "samples").asOpt[Seq[String]].getOrElse(Seq.empty),
+        routes = (json \ "routes").asOpt[Set[String]].getOrElse(Set.empty)
       )
     } match {
       case scala.util.Success(v) => JsSuccess(v)

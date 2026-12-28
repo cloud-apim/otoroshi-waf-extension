@@ -139,6 +139,18 @@ class PatternsIT extends munit.FunSuite {
     assertEquals(attacker(routeA, 1).status, 200, "a proposal refuses nothing")
 
     assertEquals(patterns(teamB, "ws_pb"), Seq.empty, "another workspace does not see it")
+    // the list of the whole gateway, for an admin of its tenant and for one of another
+    val stranger = Key("patterns-stranger")
+    createKey(stranger, Json.arr(Json.obj("tenant" -> "elsewhere:rw", "teams" -> Json.arr("*:rw"))))
+    try {
+      Gateway.await(Gateway.instance.env.proxyState.sync()(using Gateway.ec))
+      def listed(key: Key, tenant: String) =
+        (send(key, "GET", "/api/extensions/cloud-apim/extensions/waf/security/_patterns", JsNull, "Otoroshi-Tenant" -> tenant).json \ "patterns")
+          .as[Seq[JsObject]]
+          .map(f => (f \ "id").as[String])
+      assert(listed(superKey, "default").contains(id))
+      assertEquals(listed(stranger, "elsewhere"), Seq.empty)
+    } finally deleteKey(stranger)
     assertEquals(send(teamB, "POST", s"/workspaces/ws_pb/patterns/$id/_decide", Json.obj("action" -> "approve")).status, 404)
     assertEquals(send(reader, "POST", s"/workspaces/ws_pa/patterns/$id/_decide", Json.obj("action" -> "approve")).status, 403)
     assertEquals(send(teamA, "POST", s"/workspaces/ws_pa/patterns/$id/_decide", Json.obj("action" -> "obliterate")).status, 400)

@@ -631,30 +631,7 @@ class ThreatStudioApi(env: Env, ext: CloudApimWafExtension) {
   // incidents and bans, which are about callers and not about routes
   // ---------------------------------------------------------------------------------------------
 
-  private def onRoutes(timeline: Seq[IncidentEvent], ids: Set[String]): Seq[IncidentEvent] =
-    timeline.filter(_.routeId.exists(ids.contains))
-
-  private def touches(incident: Incident, ids: Set[String], keys: Set[String]): Boolean =
-    onRoutes(incident.timeline, ids).nonEmpty || incident.routes.exists(keys.contains)
-
-  /** A timeline narrowed to the workspace's routes, with how much of it happened elsewhere. */
-  private def narrowed(timeline: Seq[IncidentEvent], ids: Set[String]): JsObject = {
-    val mine = onRoutes(timeline, ids)
-    Json.obj("timeline" -> JsArray(mine.map(_.json)), "timeline_elsewhere" -> (timeline.size - mine.size))
-  }
-
-  private def banJson(ban: BanEntry, ids: Set[String]): JsObject =
-    ban.json.as[JsObject] ++ narrowed(ban.timeline, ids)
-
-  private def incidentJson(view: IncidentView, ids: Set[String], keys: Set[String]): JsObject = {
-    val mine = onRoutes(view.incident.timeline, ids)
-    view.json.as[JsObject] ++ narrowed(view.incident.timeline, ids) ++ Json.obj(
-      "routes"       -> view.incident.routes.filter(keys.contains).toSeq.sorted,
-      // the latest thing seen on the workspace's routes rather than on someone else's
-      "last_message" -> mine.headOption.map(_.message).getOrElse[String](""),
-      "ban"          -> Json.toJson(view.ban.map(b => banJson(b, ids)))
-    )
-  }
+  import com.cloud.apim.otoroshi.extensions.waf.security.SeenOnRoutes.*
 
   private def incidentsOf(sc: Scope)(using call: ThreatStudioApiRequest): Future[Seq[IncidentView]] = {
     val ids  = sc.visibleIds
@@ -884,8 +861,13 @@ class ThreatStudioApi(env: Env, ext: CloudApimWafExtension) {
       .find(r => r.method == method && r.path == s"$modulePrefix$suffix")
       .getOrElse(throw ThreatStudioApiError(500, "internal_error", s"no module route $method $suffix"))
 
-  /** Runs a module's own handler, as the operator the call names: for a person, behind the guard of the backoffice. */
+  /**
+   * Runs a module's own handler, as the operator the call names: for a person, behind the guard of the
+   * backoffice. What a handler reads, routes and entities, is read with the rights of the caller.
+   */
   private def delegate(route: AdminExtensionBackofficeAuthRoute, body: JsValue)(using call: ThreatStudioApiRequest): Future[Result] = {
+    val rights  = call.backOfficeUser.toOption.flatten.map(_.rights).filterNot(_ => BackofficeAccess.needsSuperAdmin(route))
+    val user    = rights.fold(operator)(r => operator.copy(rights = r))
     val handler = if (person.isDefined) BackofficeAccess.guard(route) else route
     val ctx     = new AdminExtensionRouterContext[AdminExtensionBackofficeAuthRoute](
       new org.bigtesting.routd.Route(route.path),
@@ -898,7 +880,7 @@ class ThreatStudioApi(env: Env, ext: CloudApimWafExtension) {
       case JsNull => None
       case json   => Some(Source.single(ByteString(Json.stringify(json))))
     }
-    handler.handle(ctx, call.req, Some(operator), source)
+    handler.handle(ctx, call.req, Some(user), source)
   }
 
   /**

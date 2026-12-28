@@ -17,7 +17,9 @@ import scala.concurrent.Future
  * declares it, rather than each handler remembering to check, and a route added later is closed by
  * default.
  *
- * Reading needs a logged-in user. Anything else needs a super admin, unless the route is a
+ * Reading needs a logged-in user, and what is read is then narrowed to what their rights let them see
+ * (`Reader`): a handler answers about the routes and the entities its user may read. What is about no
+ * route in particular needs a super admin, and so does anything else, unless the route is a
  * computation: it answers from what it is sent and from the installed state, writes nothing, and
  * reaches no address the caller chose. A route that is not a read and is not listed below is a write.
  *
@@ -37,8 +39,6 @@ object BackofficeAccess {
     s"$root/security/_robots_txt",
     s"$root/security/_challenge_from_preset",
     s"$root/security/_simulate",
-    // reads a score, and forgets one only for a super admin: the handler tells the two apart
-    s"$root/security/_ledger",
     s"$root/tuning/_propose",
     s"$root/tuning/_preview",
     s"$root/learning/_report",
@@ -47,6 +47,11 @@ object BackofficeAccess {
     s"$root/reputation/_template",
     s"$root/reputation/_lookup",
     s"$root/reputation/_geo"
+  )
+
+  /** Reads about every route at once: who the fabric leaves alone. What it holds against callers (`_ledger`) is another. */
+  val gatewayWide: Set[String] = Set(
+    s"$root/security/_allowlist"
   )
 
   /** Pages answer an anonymous caller themselves, with the redirect to the login page. */
@@ -58,7 +63,7 @@ object BackofficeAccess {
   def isRead(method: String): Boolean = method == "GET" || method == "HEAD"
 
   def needsSuperAdmin(route: AdminExtensionBackofficeAuthRoute): Boolean =
-    !isRead(route.method) && !computations.contains(route.path)
+    gatewayWide.contains(route.path) || (!isRead(route.method) && !computations.contains(route.path))
 
   private def isJson(req: RequestHeader): Boolean =
     req.contentType.exists(t => t.equalsIgnoreCase("application/json") || t.toLowerCase.endsWith("+json"))
