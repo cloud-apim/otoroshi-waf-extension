@@ -166,6 +166,20 @@ most `reputation.rbl.wait-millis` for an answer nobody has asked yet, and anythi
 counts as not listed. See [DNS blocklists](../reputation/dnsbl.mdx), and read the part about public
 resolvers before relying on Spamhaus.
 
+## Environment variables
+
+A rule of a WAF config reads the environment variables of the Otoroshi process that the config names,
+rulesets included:
+
+```
+SecRule ENV:REGION "@streq eu" "id:10003,phase:1,pass,nolog,setvar:tx.region_eu=1"
+```
+
+The environment of the process also holds its secrets, so nothing else is visible: a regular expression
+(`ENV:/^APP_/`) picks among the variables named elsewhere in the config, unless it spells one name out
+(`ENV:/^REGION$/`). Rules run outside of a config — the tester, a tuning preview, a learning report, a
+feed being checked — see none.
+
 ## Operators that are parsed but never match
 
 Six SecLang operators are accepted by the parser and always evaluate to **no match**. They depend

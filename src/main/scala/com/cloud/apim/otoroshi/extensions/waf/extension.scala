@@ -129,7 +129,8 @@ class CloudApimWafIntegration(
   override def logAudit(msg: String): Unit = ()
   override def logError(msg: String): Unit = if (log && logger.isErrorEnabled) logger.error(msg)
 
-  override def getEnv: Map[String, String] = sys.env
+  // the rules of a config get the variables they name, see `configEngine`. all the others get none
+  override def getEnv: Map[String, String] = Map.empty
 
   override def getExternalPreset(name: String): Option[SecLangPreset] = None
   override def getCachedProgram(key: String): Option[CompiledProgram] = cache.getIfPresent(key).map(_._1)
@@ -249,7 +250,15 @@ class CloudApimWafExtension(val env: Env) extends AdminExtension {
     }
   }
 
+  /** Builds engines for any rules, those a caller sends included: they see nothing of the environment of the process. */
   val factory = SecLang.factory(presets, config, integration)
+
+  /** The engine of a config, whose rules see the environment variables they name. */
+  private def configEngine(rules: List[String]) = {
+    val environment = com.cloud.apim.otoroshi.extensions.waf.rules.RuleEnvironment.of(rules)
+    if (environment.isEmpty) factory.engine(rules)
+    else SecLang.factory(presets, config, new com.cloud.apim.otoroshi.extensions.waf.rules.WithEnvironment(integration, environment)).engine(rules)
+  }
 
   def presetExists(name: String): Boolean = presets.contains(name) || integration.getExternalPreset(name).isDefined
 
@@ -260,7 +269,7 @@ class CloudApimWafExtension(val env: Env) extends AdminExtension {
   lazy val failOpen: Boolean = configuration.getOptional[Boolean]("waf.fail-open").getOrElse(false)
 
   private val engines = new com.cloud.apim.otoroshi.extensions.waf.rules.EngineCache(
-    rules => factory.engine(rules.toList),
+    rules => configEngine(rules.toList),
     presetExists,
     (id, reason) => {
       // said once per change of the rules, with what it does to the traffic: the requests themselves

@@ -192,6 +192,44 @@ class HardeningIT extends munit.FunSuite {
     } finally Gateway.deleteWafRuleset(rs)
   }
 
+  test("rules sent to be tested see nothing of the environment of the process, those of a config what they name") {
+    // set on every machine this runs on
+    val path = sys.env("PATH")
+    val home = sys.env("HOME")
+    def rules(selector: String) = Seq("SecRuleEngine On", s"""SecRule $selector "@rx ." "id:1,phase:1,deny,status:403,msg:'%{MATCHED_VAR}'"""")
+
+    Seq("ENV:/.*/", "ENV:/^PATH$/", "ENV:PATH").foreach { selector =>
+      val res = StudioApiClient.send(
+        StudioApiClient.superKey,
+        "POST",
+        "/api/extensions/cloud-apim/extensions/waf/utils/_test",
+        Json.obj("rules" -> rules(selector), "request" -> Json.obj("method" -> "GET", "uri" -> "/"))
+      )
+      assertEquals(res.status, 200, res.body)
+      assertEquals((res.json \ "done").as[Boolean], true, res.body)
+      assert(!res.body.contains(path) && !res.body.contains(home), s"$selector read the environment")
+      assertEquals((res.json \ "result" \ "events").as[Seq[JsValue]], Seq.empty, selector)
+    }
+
+    def messages(rules: Seq[String]): Seq[String] = {
+      val ref = config(rules)
+      Gateway.await(ext.syncStates())
+      try
+        ext
+          .engineFor(ext.states.config(ref).get)
+          .toOption
+          .get
+          .exchange()
+          .evaluate(RequestContext(method = "GET", uri = "/"), List(1))
+          .events
+          .flatMap(_.msg)
+      finally Gateway.deleteWafConfig(ref)
+    }
+    assertEquals(messages(rules("ENV:/.*/")), Seq.empty, "a regular expression picks among the variables a config names")
+    assertEquals(messages(rules("ENV:PATH")), Seq(path))
+    assertEquals(messages(rules("ENV:/^PATH$/")), Seq(path))
+  }
+
   test("the waf events say which route and which environment they come from") {
     val env     = Gateway.instance.env
     val backend = new TestBackend()(using Gateway.system, Gateway.mat, Gateway.ec)

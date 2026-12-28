@@ -184,4 +184,24 @@ class EngineSuite extends munit.FunSuite {
     assert(!(state.composedFor(edited) eq before))
     assertEquals(state.rulesFor(edited), Seq("SecRuleEngine DetectionOnly"))
   }
+
+  // -----------------------------------------------------------------------------------------------
+  // the environment
+  // -----------------------------------------------------------------------------------------------
+
+  test("rules see the environment variables they name, and a regular expression is not a name") {
+    val environment = Map("REGION" -> "eu", "TIER" -> "gold", "SECRET" -> "s3cr3t")
+    def seen(rules: String*) = RuleEnvironment.of(rules, environment)
+    assertEquals(seen("""SecRule ARGS "@rx x" "id:1,phase:1,pass""""), Map.empty[String, String])
+    assertEquals(seen("""SecRule ENV:/.*/ "@rx ." "id:1,phase:1,pass""""), Map.empty[String, String])
+    assertEquals(
+      seen("""SecRule ENV:REGION|&ENV:TIER "@rx ." "id:1,phase:1,pass"""", """SecRule ENV:/.*/ "@rx ." "id:2,phase:1,pass""""),
+      // under the case the engine asks for as well
+      Map("REGION" -> "eu", "region" -> "eu", "TIER" -> "gold", "tier" -> "gold")
+    )
+    assertEquals(seen("""SecRule ENV:/^REGION$/ "@rx ." "id:1,phase:1,pass""""), Map("REGION" -> "eu"))
+    Seq("ENV:/SEC/", "ENV:/^SEC/", "ENV:/S.*/", "ENV:/SECRET|x/", "ENV:SECRETS").foreach { selector =>
+      assertEquals(seen(s"""SecRule $selector "@rx ." "id:1,phase:1,pass""""), Map.empty[String, String], selector)
+    }
+  }
 }
