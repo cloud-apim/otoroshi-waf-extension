@@ -653,17 +653,11 @@ class ThreatStudioApi(env: Env, ext: CloudApimWafExtension) {
     security.bans.all.filter(b => b.workspace.contains(sc.rule.id) || onRoutes(b.timeline, ids).nonEmpty)
   }
 
-  private def refOf(form: JsObject): IdentityRef =
-    form
-      .select("ref")
-      .asOpt[String]
-      .flatMap(IdentityRef.parse)
-      .orElse(for {
-        kind  <- form.select("kind").asOpt[String]
-        value <- form.select("value").asOpt[String]
-      } yield IdentityRef(kind, value))
-      .orElse(form.select("ip").asOpt[String].map(IdentityRef(IdentityRef.Ip, _)))
+  private def refOf(form: JsObject, held: => Seq[IdentityRef] = Seq.empty): IdentityRef =
+    IdentityRef
+      .named(form, held)
       .getOrElse(throw badRequest("'ref' is required, as 'kind:value'"))
+      .fold(error => throw badRequest(error), identity)
 
   private def durationOf(form: JsObject): Long =
     form.select("duration_seconds").asOpt[Long].filter(_ > 0).getOrElse(throw badRequest("'duration_seconds' must be a positive number"))
@@ -751,12 +745,12 @@ class ThreatStudioApi(env: Env, ext: CloudApimWafExtension) {
   }
 
   private def banOfWorkspace(sc: Scope, ref: IdentityRef)(using call: ThreatStudioApiRequest): BanEntry =
-    bansOf(sc).find(_.ref.key == ref.key).getOrElse(throw notFound(s"no ban of ${ref.key} for this workspace"))
+    bansOf(sc).find(_.ref.caller == ref.caller).getOrElse(throw notFound(s"no ban of ${ref.key} for this workspace"))
 
   private def extendBan(sc: Scope, form: JsObject)(using call: ThreatStudioApiRequest): Future[Result] = {
     requireRespond(sc)
     requireGatewayWrite()
-    val ref      = refOf(form)
+    val ref      = refOf(form, bansOf(sc).map(_.ref))
     val duration = durationOf(form)
     val current  = banOfWorkspace(sc, ref)
     if (person.isEmpty && !current.workspace.contains(sc.rule.id)) throw forbidden("a workspace extends the bans it issued, and only those")
@@ -771,7 +765,7 @@ class ThreatStudioApi(env: Env, ext: CloudApimWafExtension) {
   private def unban(sc: Scope, form: JsObject)(using call: ThreatStudioApiRequest): Future[Result] = {
     requireRespond(sc)
     requireGatewayWrite()
-    val ref     = refOf(form)
+    val ref     = refOf(form, bansOf(sc).map(_.ref))
     val current = banOfWorkspace(sc, ref)
     // its own bans, and the ones the fabric issued for what happened on its routes alone
     val ownsIt  = current.workspace.contains(sc.rule.id) ||

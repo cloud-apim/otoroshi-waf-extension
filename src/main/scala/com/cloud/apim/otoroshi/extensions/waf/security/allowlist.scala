@@ -66,6 +66,7 @@ object AllowlistEntry {
  */
 class AllowlistStore(hashKey: String, store: SharedStateStore, logger: Logger)(using ec: ExecutionContext) {
 
+  /** By caller, see [[IdentityRef.caller]]. */
   private val cache = new TrieMap[String, AllowlistEntry]()
 
   @volatile var lastRefresh: Long         = 0L
@@ -76,11 +77,11 @@ class AllowlistStore(hashKey: String, store: SharedStateStore, logger: Logger)(u
   // -----------------------------------------------------------------------------------------------
 
   def check(ref: IdentityRef): Option[AllowlistEntry] =
-    cache.get(ref.key).filterNot(_.expired(System.currentTimeMillis()))
+    cache.get(ref.caller).filterNot(_.expired(System.currentTimeMillis()))
 
   def check(identity: ClientIdentity): Option[AllowlistEntry] = {
     val now = System.currentTimeMillis()
-    identity.refs.iterator.flatMap(ref => cache.get(ref.key)).find(!_.expired(now))
+    identity.refs.iterator.flatMap(ref => cache.get(ref.caller)).find(!_.expired(now))
   }
 
   def size: Int = cache.size
@@ -102,7 +103,7 @@ class AllowlistStore(hashKey: String, store: SharedStateStore, logger: Logger)(u
   ): Future[AllowlistEntry] = {
     val entry = AllowlistEntry(ref, reason, addedBy, System.currentTimeMillis(), until)
     // local first, like a ban: the node the operator is talking to honours it immediately
-    cache.put(ref.key, entry)
+    cache.put(ref.caller, entry)
     store
       .hset(hashKey, ref.key, Json.stringify(entry.json))
       .map { _ =>
@@ -116,8 +117,8 @@ class AllowlistStore(hashKey: String, store: SharedStateStore, logger: Logger)(u
   }
 
   def remove(ref: IdentityRef): Future[Boolean] = {
-    cache.remove(ref.key)
-    store.hdel(hashKey, Seq(ref.key)).map(_ => true).recover { case _ => false }
+    cache.remove(ref.caller)
+    CallerFields.of(store, hashKey, ref).flatMap(store.hdel(hashKey, _)).map(_ => true).recover { case _ => false }
   }
 
   // -----------------------------------------------------------------------------------------------
@@ -131,8 +132,8 @@ class AllowlistStore(hashKey: String, store: SharedStateStore, logger: Logger)(u
       .flatMap { raw =>
         val entries         = raw.values.toSeq.flatMap(v => Try(Json.parse(v)).toOption.flatMap(AllowlistEntry.read))
         val (live, expired) = entries.partition(!_.expired(now))
-        cache.keySet.diff(live.map(_.ref.key).toSet).foreach(cache.remove)
-        live.foreach(entry => cache.put(entry.ref.key, entry))
+        cache.keySet.diff(live.map(_.ref.caller).toSet).foreach(cache.remove)
+        live.foreach(entry => cache.put(entry.ref.caller, entry))
         lastRefresh = now
         lastError = None
         if (expired.isEmpty) live.size.vfuture

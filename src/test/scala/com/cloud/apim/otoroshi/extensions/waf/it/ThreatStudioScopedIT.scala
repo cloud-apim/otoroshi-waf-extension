@@ -153,6 +153,17 @@ class ThreatStudioScopedIT extends munit.FunSuite {
     assert(security.bans.check(both).isEmpty)
   }
 
+  test("a workspace names a caller by its address alone, and cannot make up a kind") {
+    val body = Json.obj("ref" -> both.value, "duration_seconds" -> 60, "reason" -> "sqli on a1")
+    val res  = send(teamA, "POST", "/workspaces/ws_sa/bans", body)
+    assertEquals(res.status, 201, res.body)
+    assert(security.bans.check(both).isDefined)
+    assertEquals(send(teamA, "POST", "/workspaces/ws_sa/bans/_unban", Json.obj("ref" -> both.value)).status, 200)
+    val refused = send(tenantAdmin, "POST", "/workspaces/ws_sa/bans", body ++ Json.obj("ref" -> s"adress:${both.value}"))
+    assertEquals(refused.status, 400, refused.body)
+    assert(refused.body.contains("ip, apikey, user or fingerprint"), refused.body)
+  }
+
   test("a workspace lifts a ban the fabric issued for its routes alone, not one issued for more") {
     Await.result(security.bans.ban(fabricB, 60.seconds, "fabric", timeline = security.incidents.record(fabricB, "waf", 5, Seq.empty, "block", "b1", routeId = Some("route_scoped-b1"), routeName = Some("scoped-b1")).timeline), 10.seconds)
     seen(fabricX, "scoped-a1")

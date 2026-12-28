@@ -847,13 +847,8 @@ class SecurityModule(env: Env, extensionId: AdminExtensionId, configuration: Con
     )
   )
 
-  private def refFrom(json: JsValue): Option[IdentityRef] =
-    (json \ "ref").asOpt[String].flatMap(IdentityRef.parse).orElse {
-      for {
-        kind  <- (json \ "kind").asOpt[String]
-        value <- (json \ "value").asOpt[String]
-      } yield IdentityRef(kind, value)
-    }.orElse((json \ "ip").asOpt[String].map(IdentityRef(IdentityRef.Ip, _)))
+  private def refFrom(json: JsValue, held: => Seq[IdentityRef] = Seq.empty): Either[String, IdentityRef] =
+    IdentityRef.named(json, held).getOrElse(Left("no identity provided"))
 
   /**
    * Sends a test alert through a rule's channel: the rule as it is being edited, or a saved one by
@@ -1004,8 +999,8 @@ class SecurityModule(env: Env, extensionId: AdminExtensionId, configuration: Con
   }
 
   private def handleBan(user: Option[BackOfficeUser], body: JsValue): Future[Result] = refFrom(body) match {
-    case None      => Results.Ok(Json.obj("done" -> false, "error" -> "no identity provided")).vfuture
-    case Some(ref) =>
+    case Left(error) => Results.Ok(Json.obj("done" -> false, "error" -> error)).vfuture
+    case Right(ref)  =>
       val duration = (body \ "duration_seconds").asOpt[Long].getOrElse(3600L).max(1L).seconds
       val reason   = (body \ "reason").asOpt[String].getOrElse("banned from the admin api")
       // an operator banning from an incident row has the evidence in front of them; dropping it
@@ -1022,9 +1017,9 @@ class SecurityModule(env: Env, extensionId: AdminExtensionId, configuration: Con
       }
   }
 
-  private def handleExtend(user: Option[BackOfficeUser], body: JsValue): Future[Result] = refFrom(body) match {
-    case None      => Results.Ok(Json.obj("done" -> false, "error" -> "no identity provided")).vfuture
-    case Some(ref) =>
+  private def handleExtend(user: Option[BackOfficeUser], body: JsValue): Future[Result] = refFrom(body, bans.all.map(_.ref)) match {
+    case Left(error) => Results.Ok(Json.obj("done" -> false, "error" -> error)).vfuture
+    case Right(ref)  =>
       val duration = (body \ "duration_seconds").asOpt[Long].getOrElse(3600L).max(1L).seconds
       bans.extend(ref, duration, operatorOf(user)).map {
         case None        =>
@@ -1042,9 +1037,9 @@ class SecurityModule(env: Env, extensionId: AdminExtensionId, configuration: Con
         Results.Ok(Json.obj("done" -> true, "removed" -> n))
       }
     } else {
-      refFrom(body) match {
-        case None      => Results.Ok(Json.obj("done" -> false, "error" -> "no identity provided")).vfuture
-        case Some(ref) =>
+      refFrom(body, bans.all.map(_.ref)) match {
+        case Left(error) => Results.Ok(Json.obj("done" -> false, "error" -> error)).vfuture
+        case Right(ref)  =>
           bans.unban(ref).map { ok =>
             audit(user, "unban", ref.some, Json.obj())
             Results.Ok(Json.obj("done" -> ok, "ref" -> ref.json))
@@ -1061,8 +1056,8 @@ class SecurityModule(env: Env, extensionId: AdminExtensionId, configuration: Con
    * half on its own looks like the feature is broken.
    */
   private def handleAllow(user: Option[BackOfficeUser], body: JsValue): Future[Result] = refFrom(body) match {
-    case None      => Results.Ok(Json.obj("done" -> false, "error" -> "no identity provided")).vfuture
-    case Some(ref) =>
+    case Left(error) => Results.Ok(Json.obj("done" -> false, "error" -> error)).vfuture
+    case Right(ref)  =>
       val reason  = (body \ "reason").asOpt[String].map(_.trim).filter(_.nonEmpty).getOrElse("allowlisted by an operator")
       val until   = (body \ "duration_seconds").asOpt[Long].filter(_ > 0L).map(s => System.currentTimeMillis() + s * 1000L)
       val release = (body \ "unban").asOpt[Boolean].getOrElse(true)
@@ -1076,9 +1071,9 @@ class SecurityModule(env: Env, extensionId: AdminExtensionId, configuration: Con
       }
   }
 
-  private def handleDisallow(user: Option[BackOfficeUser], body: JsValue): Future[Result] = refFrom(body) match {
-    case None      => Results.Ok(Json.obj("done" -> false, "error" -> "no identity provided")).vfuture
-    case Some(ref) =>
+  private def handleDisallow(user: Option[BackOfficeUser], body: JsValue): Future[Result] = refFrom(body, allowlist.all.map(_.ref)) match {
+    case Left(error) => Results.Ok(Json.obj("done" -> false, "error" -> error)).vfuture
+    case Right(ref)  =>
       allowlist.remove(ref).map { ok =>
         audit(user, "allowlist-remove", ref.some, Json.obj())
         Results.Ok(Json.obj("done" -> ok, "ref" -> ref.json))
@@ -1189,12 +1184,14 @@ class SecurityModule(env: Env, extensionId: AdminExtensionId, configuration: Con
   }
 
   // reading a score is open to the backoffice, forgetting one changes what every route decides
-  private def handleLedger(user: Option[BackOfficeUser], body: JsValue): Future[Result] = refFrom(body) match {
+  private def handleLedger(user: Option[BackOfficeUser], body: JsValue): Future[Result] = IdentityRef.named(body) match {
     case Some(_) if (body \ "forget").asOpt[Boolean].contains(true) && !user.exists(_.rights.superAdmin(using env)) =>
       Results.Forbidden(Json.obj("error" -> "forbidden", "error_description" -> "this action requires a super admin")).vfuture
-    case Some(ref) if (body \ "forget").asOpt[Boolean].contains(true) =>
+    case Some(Left(error)) =>
+      Results.Ok(Json.obj("done" -> false, "error" -> error)).vfuture
+    case Some(Right(ref)) if (body \ "forget").asOpt[Boolean].contains(true) =>
       ledger.forget(ref).map(ok => Results.Ok(Json.obj("done" -> ok)))
-    case Some(ref) =>
+    case Some(Right(ref)) =>
       ledger.scoreOf(ref).map(score => Results.Ok(Json.obj("done" -> true, "ref" -> ref.json, "score" -> score)))
     case None      =>
       ledger.top((body \ "limit").asOpt[Int].getOrElse(50)).map(t => Results.Ok(Json.obj("done" -> true, "top" -> JsArray(t))))

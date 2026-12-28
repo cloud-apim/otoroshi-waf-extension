@@ -2,7 +2,7 @@ package com.cloud.apim.otoroshi.extensions.waf.security
 
 import otoroshi.env.Env
 import otoroshi.next.models.ApiRef
-import otoroshi.utils.TypedMap
+import otoroshi.utils.{IpAddressMatcher, IpAddresses, TypedMap}
 import otoroshi.utils.http.RequestImplicits.*
 import otoroshi.utils.syntax.implicits.*
 import play.api.libs.json.*
@@ -20,6 +20,15 @@ import play.api.mvc.RequestHeader
 final case class IdentityRef(kind: String, value: String) {
   def key: String   = s"$kind:$value"
   def json: JsValue = Json.obj("kind" -> kind, "value" -> value)
+
+  /**
+   * What two refs are compared on.
+   *
+   * An IPv6 address has many spellings: a socket gives `2001:db8:0:0:0:0:0:1` where a person writes
+   * `2001:db8::1`. The key keeps the one it was given, this is the same for all of them.
+   */
+  lazy val caller: String =
+    if (kind == IdentityRef.Ip) s"$kind:${IpAddressMatcher.canonical(value)}" else key
 }
 
 object IdentityRef {
@@ -28,10 +37,42 @@ object IdentityRef {
   val User: String        = "user"
   val Fingerprint: String = "fingerprint"
 
+  private val kinds: Seq[String] = Seq(Ip, ApiKey, User, Fingerprint)
+
+  /** Reads a key back, whatever its kind. What a person typed goes through [[read]]. */
   def parse(key: String): Option[IdentityRef] = key.split(":", 2) match {
     case Array(kind, value) if kind.nonEmpty && value.nonEmpty => Some(IdentityRef(kind, value))
     case _                                                     => None
   }
+
+  /** Reads what a person typed: a kind and a value, or an address alone. Says why when it is neither. */
+  def read(typed: String): Either[String, IdentityRef] = {
+    val text = typed.trim
+    // an address first: an IPv6 one has a ':' of its own, which does not come after a kind
+    if (IpAddresses.isAddress(text)) Right(IdentityRef(Ip, text))
+    else
+      parse(text)
+        .filter(ref => kinds.contains(ref.kind))
+        .toRight(s"'$text' is not an identity: use ip, apikey, user or fingerprint and a value, as in ip:1.2.3.4, or an address alone")
+  }
+
+  /**
+   * The identity a call names as `ref`, as `kind` and `value`, or as `ip`. None when it names none.
+   *
+   * `held` is what a store has already: it can be named by its key even when its kind is refused
+   * today, or nobody could remove it.
+   */
+  def named(call: JsValue, held: => Seq[IdentityRef] = Seq.empty): Option[Either[String, IdentityRef]] =
+    (call \ "ref")
+      .asOpt[String]
+      .orElse(for {
+        kind  <- (call \ "kind").asOpt[String]
+        value <- (call \ "value").asOpt[String]
+      } yield s"$kind:$value")
+      .map(_.trim)
+      .filter(_.nonEmpty)
+      .map(text => held.find(_.key == text).map(Right(_)).getOrElse(read(text)))
+      .orElse((call \ "ip").asOpt[String].map(_.trim).filter(_.nonEmpty).map(ip => Right(IdentityRef(Ip, ip))))
 }
 
 final case class ClientIdentity(

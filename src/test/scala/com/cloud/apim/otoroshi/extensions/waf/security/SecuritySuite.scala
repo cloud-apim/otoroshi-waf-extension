@@ -27,6 +27,36 @@ class ClientIdentitySuite extends munit.FunSuite {
     assertEquals(IdentityRef.parse("nonsense"), None)
     assertEquals(IdentityRef.parse(""), None)
   }
+
+  test("what a person types is a kind and a value, or an address alone") {
+    assertEquals(IdentityRef.read(" 1.2.3.4 "), Right(IdentityRef("ip", "1.2.3.4")))
+    assertEquals(IdentityRef.read("2001:db8::1"), Right(IdentityRef("ip", "2001:db8::1")))
+    assertEquals(IdentityRef.read("::1"), Right(IdentityRef("ip", "::1")))
+    assertEquals(IdentityRef.read("ip:2001:db8::1"), Right(IdentityRef("ip", "2001:db8::1")))
+    assertEquals(IdentityRef.read("user:u@x.io"), Right(IdentityRef("user", "u@x.io")))
+    Seq("", "localhost", "1.2.3", "1.2.3.4/24", "2001:db8::/32", "adress:1.2.3.4", "IP:1.2.3.4", "ip:").foreach { typed =>
+      assert(IdentityRef.read(typed).left.exists(_.contains("ip, apikey, user or fingerprint")), typed)
+    }
+  }
+
+  test("a call names a caller in three ways, or none") {
+    val ip = IdentityRef("ip", "1.2.3.4")
+    assertEquals(IdentityRef.named(Json.obj("ref" -> "1.2.3.4")), Some(Right(ip)))
+    assertEquals(IdentityRef.named(Json.obj("kind" -> "ip", "value" -> "1.2.3.4")), Some(Right(ip)))
+    assertEquals(IdentityRef.named(Json.obj("ref" -> "", "ip" -> "1.2.3.4")), Some(Right(ip)))
+    assertEquals(IdentityRef.named(Json.obj("reason" -> "x")), None)
+    val odd = IdentityRef("2001", "db8::1")
+    assertEquals(IdentityRef.named(Json.obj("ref" -> "2001:db8::1"), Seq(odd)), Some(Right(odd)), "held already, so it can be named")
+  }
+
+  test("an IPv6 address is one caller in every spelling, and keeps the key it was given") {
+    val long = IdentityRef("ip", "2001:db8:0:0:0:0:0:1")
+    assertEquals(long.key, "ip:2001:db8:0:0:0:0:0:1")
+    assertEquals(long.caller, IdentityRef("ip", "2001:DB8::1").caller)
+    assertNotEquals(long.caller, IdentityRef("ip", "2001:db8::2").caller)
+    assertEquals(IdentityRef("ip", "1.2.3.4").caller, "ip:1.2.3.4")
+    assertEquals(IdentityRef("user", "2001:DB8::1").caller, "user:2001:DB8::1", "only an address has spellings")
+  }
 }
 
 class ThreatScoreSuite extends munit.FunSuite {
