@@ -9,6 +9,8 @@ import play.api.libs.json.*
 import play.api.libs.typedmap.TypedKey
 import play.api.mvc.RequestHeader
 
+import scala.util.Try
+
 /**
  * One way of naming the caller.
  *
@@ -93,6 +95,18 @@ final case class ClientIdentity(
   ).flatten
 
   def primary: IdentityRef = refs.headOption.getOrElse(IdentityRef(IdentityRef.Ip, ip))
+
+  /**
+   * The address, or its whole /64 when it is an IPv6 one: what a customer line gets, so its
+   * addresses are one caller for whoever counts callers.
+   */
+  lazy val source: String =
+    if (!ip.contains(':') || !IpAddresses.isAddress(ip)) ip
+    else
+      Try(java.net.InetAddress.getByName(ip).getAddress).toOption
+        .filter(_.length == 16)
+        .map(_.take(8).grouped(2).map(b => f"${((b(0) & 0xff) << 8) | (b(1) & 0xff)}%x").mkString("", ":", "::/64"))
+        .getOrElse(ip)
 
   def json: JsValue = Json.obj(
     "ip"          -> ip,

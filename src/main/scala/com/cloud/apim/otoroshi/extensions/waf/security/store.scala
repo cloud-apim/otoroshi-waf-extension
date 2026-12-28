@@ -30,7 +30,6 @@ trait SharedStateStore {
   // BEH-2: which objects a consumer has already read in a window. True when the member is new
   def sadd(key: String, member: String): Future[Boolean]
   def sismember(key: String, member: String): Future[Boolean]
-  def srem(key: String, member: String): Future[Unit]
 }
 
 /** Production implementation, over whichever RedisLike the module resolved. */
@@ -69,8 +68,6 @@ class RedisSharedStateStore(redis: () => RedisLike)(using ec: ExecutionContext, 
     }
 
   override def sismember(key: String, member: String): Future[Boolean] = redis().sismember(key, member)
-
-  override def srem(key: String, member: String): Future[Unit] = redis().srem(key, member).map(_ => ())
 }
 
 /**
@@ -149,9 +146,4 @@ class InMemorySharedStateStore extends SharedStateStore {
 
   override def sismember(key: String, member: String): Future[Boolean] =
     (alive(key) && sets.get(key).exists(_.contains(member))).vfuture
-
-  override def srem(key: String, member: String): Future[Unit] = {
-    sets.get(key).foreach(_.remove(member))
-    ().vfuture
-  }
 }

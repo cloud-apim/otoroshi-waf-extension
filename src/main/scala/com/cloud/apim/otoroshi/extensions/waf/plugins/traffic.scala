@@ -113,7 +113,7 @@ object CloudApimTrafficGuardConfig {
 
   val configSchema: JsObject = Json.obj(
     "route"              -> bool("Watch the route", "The route's own traffic, all callers together"),
-    "source"             -> bool("Watch each source", "Each client address on its own"),
+    "source"             -> bool("Watch each source", "Each client address on its own, an IPv6 one with its whole /64"),
     "consumer"           -> bool("Watch each api key", "Each api key on its own"),
     "asn"                -> bool("Watch each network", "Each ASN on its own, when an ASN database is loaded"),
     "surge_factor"       -> number("Surge factor", "How many times its usual traffic a bucket carries to be a surge"),
@@ -175,12 +175,13 @@ class CloudApimTrafficGuard extends NgAccessValidator {
         else None
       val watched  = Seq(
         Option.when(config.route)(("route", s"$route|route", "the route", config.routeFloorRps, config.routeWeight, false)),
-        Option.when(config.source)(("source", s"$route|source:${identity.ip}", identity.ip, config.sourceFloorRps, config.sourceWeight, true)),
+        Option.when(config.source)(("source", s"$route|source:${identity.source}", identity.source, config.sourceFloorRps, config.sourceWeight, true)),
         identity.apikey.filter(_ => config.consumer).map(k => ("consumer", s"$route|consumer:$k", s"api key $k", config.consumerFloorRps, config.consumerWeight, true)),
         network.map(n => ("asn", s"$route|asn:${n.asn}", s"AS${n.asn} ${n.org}", config.asnFloorRps, config.asnWeight, true))
       ).flatten
       watched.foreach { case (dimension, key, who, floorRps, weight, escalates) =>
-        mod.traffic.observe(key, now, settings, floorRps * settings.bucketSeconds).filter(_.surging).foreach { reading =>
+        val reading = mod.traffic.observe(key, now, settings, floorRps * settings.bucketSeconds, address = dimension == "source")
+        if (reading.surging) {
           val score  = if (escalates) CloudApimTrafficGuard.escalate(weight, reading) else weight
           val detail = f"${reading.count} requests in this ${settings.bucketSeconds}s bucket, ${reading.ratio}%.1fx the usual for $who"
           ThreatBus.contribute(ctx.attrs, identity, ThreatSignal(source = "traffic", kind = s"${dimension}_surge", weight = score, tag = s"traffic:${dimension}_surge", detail = Some(detail)))

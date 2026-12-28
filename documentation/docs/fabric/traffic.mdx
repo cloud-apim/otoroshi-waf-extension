@@ -53,8 +53,9 @@ Each surge is also reported once a minute per key as a `CloudApimSecurityEvent` 
 Counts are kept on each node, in memory: sharing them would cost a round trip to the shared state on
 every request. A load balancer spreads a flood in the same proportions as normal traffic, so a ratio
 to the baseline means the same on one node as on twelve; floors, though, are per node. The number of
-keys tracked is bounded (`security.traffic.max-keys`, 200 000), and keys idle for an hour are
-forgotten.
+keys tracked is bounded (`security.traffic.max-keys`, 200 000 addresses and as many of the rest).
+Past it the keys seen the least make room for the new ones, which the logs say, and keys idle for an
+hour are forgotten. An IPv6 source is its whole /64.
 :::
 
 ## Configuration

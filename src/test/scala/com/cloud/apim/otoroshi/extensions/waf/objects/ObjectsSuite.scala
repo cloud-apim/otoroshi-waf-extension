@@ -1,8 +1,8 @@
 package com.cloud.apim.otoroshi.extensions.waf.objects
 
-import com.cloud.apim.otoroshi.extensions.waf.security.InMemorySharedStateStore
+import com.cloud.apim.otoroshi.extensions.waf.security.{ClientIdentity, InMemorySharedStateStore}
 import com.cloud.apim.otoroshi.extensions.waf.traffic.TrafficSettings
-import otoroshi_plugins.com.cloud.apim.otoroshi.extensions.waf.plugins.CloudApimObjectGuardConfig
+import otoroshi_plugins.com.cloud.apim.otoroshi.extensions.waf.plugins.{CloudApimObjectGuard, CloudApimObjectGuardConfig}
 import play.api.libs.json.Json
 
 import scala.concurrent.duration.*
@@ -77,10 +77,10 @@ class ObjectsSuite extends munit.FunSuite {
 
   test("an object read again is not new, and a dense run of new numbered ones is a walk") {
     val w     = new ObjectWatches()
-    val first = w.touch("k", ObjectRef("o", "100"), 1000L, settings).get
+    val first = w.touch("k", ObjectRef("o", "100"), 1000L, settings)
     assert(first.fresh)
-    assert(!w.touch("k", ObjectRef("o", "100"), 1001L, settings).get.fresh)
-    val walk  = (101 to 125).map(i => w.touch("k", ObjectRef("o", i.toString), 1000L + i, settings).get).flatMap(_.sequential)
+    assert(!w.touch("k", ObjectRef("o", "100"), 1001L, settings).fresh)
+    val walk  = (101 to 125).map(i => w.touch("k", ObjectRef("o", i.toString), 1000L + i, settings)).flatMap(_.sequential)
     assert(walk.nonEmpty, "twenty-six consecutive identifiers")
     assertEquals(walk.last.medianGap, 1L)
     assertEquals((walk.last.from, walk.last.to), (100L, 125L))
@@ -89,32 +89,32 @@ class ObjectsSuite extends munit.FunSuite {
   test("identifiers spread apart, or read too slowly, are not a walk") {
     val w = new ObjectWatches()
     val r = new scala.util.Random(7)
-    assert((1 to 60).flatMap(i => w.touch("spread", ObjectRef("o", (r.nextInt(1000000) + 1).toString), i.toLong, settings).get.sequential).isEmpty)
+    assert((1 to 60).flatMap(i => w.touch("spread", ObjectRef("o", (r.nextInt(1000000) + 1).toString), i.toLong, settings).sequential).isEmpty)
     // one a minute: never twenty within ten minutes
-    assert((1 to 60).flatMap(i => w.touch("slow", ObjectRef("o", i.toString), i * 60000L, settings).get.sequential).isEmpty)
+    assert((1 to 60).flatMap(i => w.touch("slow", ObjectRef("o", i.toString), i * 60000L, settings).sequential).isEmpty)
   }
 
   test("object requests mostly refused or not found are an enumeration, and a few are not") {
     val w = new ObjectWatches()
     w.touch("k", ObjectRef("o", "1"), 1000L, settings)
     (1 to 9).foreach(_ => w.settle("k", denied = true, 1000L, settings))
-    assertEquals(w.touch("k", ObjectRef("o", "2"), 1001L, settings).get.enumeration, None, "nine is under the minimum")
+    assertEquals(w.touch("k", ObjectRef("o", "2"), 1001L, settings).enumeration, None, "nine is under the minimum")
     w.settle("k", denied = true, 1002L, settings)
-    assertEquals(w.touch("k", ObjectRef("o", "3"), 1003L, settings).get.enumeration, Some(Enumeration(10, 10)))
+    assertEquals(w.touch("k", ObjectRef("o", "3"), 1003L, settings).enumeration, Some(Enumeration(10, 10)))
     (1 to 11).foreach(_ => w.settle("k", denied = false, 1004L, settings))
-    assertEquals(w.touch("k", ObjectRef("o", "4"), 1005L, settings).get.enumeration, None, "under half refused")
-    assertEquals(w.touch("k", ObjectRef("o", "5"), 1000L + 400000L, settings).get.enumeration, None, "a window later")
+    assertEquals(w.touch("k", ObjectRef("o", "4"), 1005L, settings).enumeration, None, "under half refused")
+    assertEquals(w.touch("k", ObjectRef("o", "5"), 1000L + 400000L, settings).enumeration, None, "a window later")
   }
 
   test("a new consumer is held to the warm-up ceiling, and then to its own pace") {
     val w     = new ObjectWatches()
     val bucket = 60000L
-    val eager = (1 to 80).map(i => w.touch("eager", ObjectRef("o", s"x$i"), i.toLong, settings).get)
+    val eager = (1 to 80).map(i => w.touch("eager", ObjectRef("o", s"x$i"), i.toLong, settings))
     assert(eager.take(50).forall(_.surge.isEmpty))
     assert(eager.drop(50).forall(_.surge.isDefined), "past the ceiling before any pace is learned")
-    val calm  = (0 until 6).flatMap(b => (1 to 8).map(i => w.touch("calm", ObjectRef("o", s"$b-$i"), b * bucket + i, settings).get))
+    val calm  = (0 until 6).flatMap(b => (1 to 8).map(i => w.touch("calm", ObjectRef("o", s"$b-$i"), b * bucket + i, settings)))
     assert(calm.forall(_.surge.isEmpty))
-    val burst = (1 to 60).map(i => w.touch("calm", ObjectRef("o", s"burst-$i"), 6 * bucket + i, settings).get)
+    val burst = (1 to 60).map(i => w.touch("calm", ObjectRef("o", s"burst-$i"), 6 * bucket + i, settings))
     val first = burst.indexWhere(_.surge.isDefined) + 1
     assert(first > 10 && first <= 45, s"five times a pace of about eight, at request $first")
   }
@@ -123,9 +123,42 @@ class ObjectsSuite extends munit.FunSuite {
     val w = new ObjectWatches(maxKeys = 2)
     (1 to 4).foreach(i => w.touch(s"k$i", ObjectRef("o", "1"), 0L, settings))
     assertEquals(w.size, 2)
-    assertEquals(w.touch("k9", ObjectRef("o", "1"), 0L, settings), None)
     assertEquals(w.sweep(7200000L, 3600000L), 2)
     assertEquals(w.size, 0)
+  }
+
+  test("a full table still sees a new consumer walk") {
+    val w    = new ObjectWatches(maxKeys = 50)
+    (1 to 2000).foreach(i => w.touch(s"k$i", ObjectRef("o", "1"), 0L, settings))
+    val walk = (1 to 30).flatMap(i => w.touch("new", ObjectRef("o", i.toString), 1000L + i, settings).sequential)
+    assert(walk.nonEmpty)
+    assert(w.size <= 50, s"${w.size} keys")
+  }
+
+  test("a path says the same object however it is written") {
+    val templates                 = Seq(ObjectTemplate("/orders/{id}", name = "order"))
+    def declared(path: String)    = ObjectPaths.resolve(templates, false, "GET", path).map(_._1)
+    def detected(path: String)    = ObjectPaths.resolve(Seq.empty, true, "GET", path).map(_._1)
+    Seq(
+      "/orders/42", "/orders/%34%32", "/orders/4%32", "/%6frders/42", "/orders/./42", "/orders/%2e/42", "/orders//42", "/orders/x/../42",
+      "/orders/x/%2E%2e/42", "/orders/42/.", "/orders;v=1/42", "/orders/42;v=1", "/orders%2F42", "/orders%5c42", "/../orders/42?id=43"
+    ).foreach { path =>
+      assertEquals(declared(path), Some(ObjectRef("order", "42")), path)
+      assertEquals(detected(path), Some(ObjectRef("/orders/{id}", "42")), path)
+    }
+    assertEquals(declared("/orders/a%2Fb"), Some(ObjectRef("order", "a/b")), "an identifier may have a slash of its own")
+    assertEquals(declared("/orders/a+b%"), Some(ObjectRef("order", "a+b%")), "what is not encoded properly is left as it came")
+    assertEquals(detected("/orders/00000000000000000000042").flatMap(_.number), Some(42L))
+  }
+
+  test("the consumers of one IPv6 /64 are one, and an IPv4 is itself") {
+    def of(ip: String) = CloudApimObjectGuard.consumerOf(ClientIdentity(ip))
+    assertEquals(of("2001:db8:1:2::1"), "ip:2001:db8:1:2::/64")
+    assertEquals(of("2001:0db8:0001:0002:aaaa:bbbb:cccc:dddd"), of("2001:db8:1:2::1"))
+    assertNotEquals(of("2001:db8:1:3::1"), of("2001:db8:1:2::1"))
+    assertEquals(of("1.2.3.4"), "ip:1.2.3.4")
+    assertEquals(of("::ffff:1.2.3.4"), "ip:::ffff:1.2.3.4")
+    assertEquals(of("not:an:address"), "ip:not:an:address")
   }
 
   test("a budget counts distinct objects: reading again is free, a new one past it is refused and stays refused") {
@@ -140,6 +173,29 @@ class ObjectsSuite extends munit.FunSuite {
     assertEquals(take("b"), BudgetVerdict.Seen, "what was read stays readable")
     assertEquals(await(budgets.take("other", "d", 3L, 1.hour, 10000L)), BudgetVerdict.Within(1L), "another consumer")
     assertEquals(take("d", 3600000L + 1L), BudgetVerdict.Within(1L), "the next window")
+  }
+
+  test("past the budget, an object asked several times at once is refused each time") {
+    // each write waits a little, so that the requests overlap at every step
+    val store   = new InMemorySharedStateStore() {
+      private def late[A](f: => Future[A]): Future[A]                              = Future(scala.concurrent.blocking(Thread.sleep(20L))).flatMap(_ => f)
+      override def incrBy(key: String, by: Long): Future[Long]                    = late(super.incrBy(key, by))
+      override def sadd(key: String, member: String): Future[Boolean]             = super.sadd(key, member).flatMap(r => late(Future.successful(r)))
+      override def sismember(key: String, member: String): Future[Boolean]        = super.sismember(key, member)
+    }
+    val budgets = new ObjectBudgets("objects", store)
+    (1 to 3).foreach(i => await(budgets.take("k", s"o$i", 3L, 1.hour, 10L)))
+    val first   = budgets.take("k", "o4", 3L, 1.hour, 11L)
+    val others  = (1 to 8).map { _ => Thread.sleep(5L); budgets.take("k", "o4", 3L, 1.hour, 12L) }
+    assertEquals(await(Future.sequence(first +: others)).filterNot(_.isInstanceOf[BudgetVerdict.Over]), Seq.empty[BudgetVerdict])
+    assertEquals(await(budgets.take("k", "o1", 3L, 1.hour, 13L)), BudgetVerdict.Seen)
+  }
+
+  test("within the budget, an object asked several times at once is worth one") {
+    val store   = new InMemorySharedStateStore()
+    val budgets = new ObjectBudgets("objects", store)
+    await(Future.sequence((1 to 20).map(_ => Future(budgets.take("k", "o1", 50L, 1.hour, 10L)).flatten)))
+    assertEquals(await(budgets.take("k", "o2", 50L, 1.hour, 11L)), BudgetVerdict.Within(2L))
   }
 
   test("a budget seen over by another node is still refused here, and still free for what was read") {

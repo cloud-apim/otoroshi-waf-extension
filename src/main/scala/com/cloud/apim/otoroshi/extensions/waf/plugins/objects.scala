@@ -189,9 +189,9 @@ object CloudApimObjectGuard {
 
   val TouchKey: TypedKey[ObjectTouch] = TypedKey[ObjectTouch]("cloud-apim.waf.objects.touch")
 
-  /** Who reads: the api key, then the user, then the address. */
+  /** Who reads: the api key, then the user, then the address, an IPv6 one being its whole /64. */
   def consumerOf(identity: ClientIdentity): String =
-    identity.apikey.map(k => s"apikey:$k").orElse(identity.user.map(u => s"user:$u")).getOrElse(s"ip:${identity.ip}")
+    identity.apikey.map(k => s"apikey:$k").orElse(identity.user.map(u => s"user:$u")).getOrElse(s"ip:${identity.source}")
 }
 
 /**
@@ -251,7 +251,7 @@ class CloudApimObjectGuard extends NgRequestTransformer {
         val consumer = CloudApimObjectGuard.consumerOf(identity)
         val key      = s"${ctx.route.id}|$consumer|${ref.kind}"
         ctx.attrs.put(CloudApimObjectGuard.TouchKey -> ObjectTouch(key, ref))
-        mod.objects.touch(key, ref, now, cfg.settings).foreach(sighting => observe(mod, ctx, cfg, identity, consumer, key, ref, sighting, now))
+        observe(mod, ctx, cfg, identity, consumer, key, ref, mod.objects.touch(key, ref, now, cfg.settings), now)
         val budget = template.flatMap(_.budget).getOrElse(cfg.budget)
         if (budget <= 0L) request.rightf
         else
