@@ -269,8 +269,8 @@ All under `/extensions/cloud-apim/extensions/waf/security`, backoffice-authentic
 | `POST` | `/_challenge_from_preset` | `{"preset":"friendly-captcha"}` | Build a provider from a preset |
 | `GET` | `/_bot_catalog` | — | Every known bot signature |
 | `POST` | `/_robots_txt` | `{"policy":"<id>"}` | The robots.txt a bot policy enforces |
-| `POST` | `/_alert_test` | `{"rule":{…}}` or `{"id":"<id>"}` | Send a test message to an alert rule's channel |
-| `POST` | `/_scanner_test` | `{"scanner":{…}}` or `{"id":"<id>"}` | EICAR must come back infected, a plain file clean |
+| `POST` | `/_alert_test` | `{"rule":{…}}` or `{"id":"<id>"}` | Send a test message to an alert rule's channel. The [vault references](../fabric/alerting.mdx#channels) of a rule sent whole are read only when its channel is the saved one |
+| `POST` | `/_scanner_test` | `{"scanner":{…}}` or `{"id":"<id>"}` | EICAR must come back infected, a plain file clean. Vault references as for `_alert_test` |
 | `GET` | `/_patterns` | — | The attack patterns of the [pattern guard](../fabric/patterns.mdx), with their reasons, rule, advice and state |
 | `POST` | `/_pattern_decide` | `{"id":"pattern_…","action":"approve","duration_seconds":3600,"note":"…"}` | `approve`, `extend`, `stop` or `dismiss` |
 | `POST` | `/_pattern_ask` | `{"id":"pattern_…","advisor":"<id>"}` | Ask the threat advisor of its route, or another one |

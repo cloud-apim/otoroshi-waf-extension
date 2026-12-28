@@ -1506,7 +1506,7 @@ class AlertChannelTest extends Component {
       React.createElement(
         'div',
         { className: 'col-sm-10' },
-        suiteNotice('alerttest', 'info', 'Sends a test alert through the channel as it is in this form, saved or not. Nothing is recorded.'),
+        suiteNotice('alerttest', 'info', 'Sends a test alert through the channel as it is in this form, saved or not. Nothing is recorded. A channel with vault references has to be saved first.'),
         React.createElement(
           'button',
           { className: 'btn btn-sm btn-success', type: 'button', onClick: this.send, disabled: this.state.busy },
@@ -1633,7 +1633,7 @@ class MalwareScannerTest extends Component {
       React.createElement(
         'div',
         { className: 'col-sm-10' },
-        suiteNotice('scantest', 'info', 'Sends the EICAR test file, which must come back infected, and a plain file, which must come back clean. The scanner as it is in this form, saved or not.'),
+        suiteNotice('scantest', 'info', 'Sends the EICAR test file, which must come back infected, and a plain file, which must come back clean. The scanner as it is in this form, saved or not. One with vault references has to be saved first.'),
         React.createElement(
           'button',
           { className: 'btn btn-sm btn-success', type: 'button', onClick: this.send, disabled: this.state.busy },

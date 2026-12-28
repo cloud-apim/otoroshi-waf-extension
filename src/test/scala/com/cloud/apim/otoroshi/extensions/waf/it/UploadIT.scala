@@ -231,4 +231,60 @@ class UploadIT extends munit.FunSuite {
       }
     } finally Gateway.delete(s"/apis/waf.extensions.cloud-apim.com/v1/malware-scanners/$id")
   }
+
+  /** An ICAP antivirus: what it was asked for, and an answer that quotes it. */
+  private final class FakeIcap {
+    val server = new ServerSocket(0, 50, InetAddress.getLoopbackAddress)
+    val asked  = new java.util.concurrent.ConcurrentLinkedQueue[String]()
+    private val thread = new Thread(() => {
+      while (!server.isClosed) {
+        try {
+          val socket = server.accept()
+          val in     = new DataInputStream(socket.getInputStream)
+          var read   = ByteString.empty
+          while (!read.endsWith(ByteString("\r\n0\r\n\r\n"))) read = read ++ ByteString(in.readByte())
+          val line   = read.utf8String.linesIterator.next()
+          asked.add(line)
+          val answer = if (read.containsSlice(MalwareScanners.eicar)) s"ICAP/1.0 200 OK\r\nX-Infection-Found: Threat=$line;\r\n\r\n" else "ICAP/1.0 204 No Content\r\n\r\n"
+          socket.getOutputStream.write(answer.getBytes("US-ASCII"))
+          socket.getOutputStream.flush()
+          socket.close()
+        } catch { case _: Throwable => () }
+      }
+    })
+    thread.setDaemon(true)
+    thread.start()
+    def port: Int    = server.getLocalPort
+    def stop(): Unit = server.close()
+  }
+
+  test("WAF-5: the test of a scanner reads the vault references it was saved with, and only those") {
+    // a vault every install has, and a secret every machine has: the environment, and the home directory
+    val reference = "${vault://env/HOME}"
+    val secret    = sys.env("HOME")
+    val path      = "/apis/waf.extensions.cloud-apim.com/v1/malware-scanners"
+    val id        = s"malware-scanner_test_${System.nanoTime()}"
+    val saved     = new FakeIcap()
+    val other     = new FakeIcap()
+    def tested(scanner: JsObject): JsObject = {
+      val res = StudioApiClient.send(StudioApiClient.superKey, "POST", "/api/extensions/cloud-apim/extensions/waf/security/_scanner_test", Json.obj("scanner" -> scanner))
+      assertEquals(res.status, 200, res.body)
+      assert(!res.body.contains(secret), s"the secret came back: ${res.body}")
+      res.json.as[JsObject]
+    }
+    try {
+      val created = Gateway.post(path, Json.obj("id" -> id, "name" -> id, "type" -> "icap", "host" -> "127.0.0.1", "port" -> saved.port, "service" -> reference, "timeout_millis" -> 3000))
+      assert(created.status < 300, created.body)
+      val form    = Gateway.await(Gateway.admin(s"$path/$id").get()).json.as[JsObject]
+      val res     = tested(form)
+      assertEquals((res \ "done").as[Boolean], true, res.toString)
+      assertEquals(saved.asked.peek(), s"RESPMOD icap://127.0.0.1:${saved.port}$secret ICAP/1.0")
+      val moved   = tested(form ++ Json.obj("port" -> other.port))
+      assertEquals((moved \ "done").as[Boolean], false)
+      assert((moved \ "error").as[String].contains("save"), moved.toString)
+      assertEquals(other.asked.size, 0)
+    } finally {
+      saved.stop(); other.stop(); Gateway.delete(s"$path/$id")
+    }
+  }
 }
