@@ -1,12 +1,10 @@
 package com.cloud.apim.otoroshi.extensions.waf.security
 
-import otoroshi.utils.syntax.implicits.*
 import play.api.Logger
 import play.api.libs.json.*
 
-import scala.collection.concurrent.TrieMap
 import scala.concurrent.{ExecutionContext, Future}
-import scala.util.Try
+import scala.util.{Failure, Success, Try}
 
 /**
  * One identity the fabric is not allowed to ban.
@@ -22,8 +20,9 @@ final case class AllowlistEntry(
     addedBy: String,
     addedAt: Long,
     until: Option[Long] = None
-) {
+) extends SharedEntry {
   def permanent: Boolean           = until.isEmpty
+  def decidedAt: Long              = addedAt
   def expired(now: Long): Boolean  = until.exists(_ <= now)
   def json: JsValue = Json.obj(
     "ref"       -> ref.json,
@@ -62,29 +61,10 @@ object AllowlistEntry {
  * the single point every ban goes through, from every module — and the answer is the same whichever
  * path asks.
  *
- * Reads are node-local for the same reason bans are: the request path pays nothing.
+ * The nodes share it the way they share the bans, see [[SharedRegister]].
  */
-class AllowlistStore(hashKey: String, store: SharedStateStore, logger: Logger)(using ec: ExecutionContext) {
-
-  /** By caller, see [[IdentityRef.caller]]. */
-  private val cache = new TrieMap[String, AllowlistEntry]()
-
-  @volatile var lastRefresh: Long         = 0L
-  @volatile var lastError: Option[String] = None
-
-  // -----------------------------------------------------------------------------------------------
-  // request path — local only, no i/o
-  // -----------------------------------------------------------------------------------------------
-
-  def check(ref: IdentityRef): Option[AllowlistEntry] =
-    cache.get(ref.caller).filterNot(_.expired(System.currentTimeMillis()))
-
-  def check(identity: ClientIdentity): Option[AllowlistEntry] = {
-    val now = System.currentTimeMillis()
-    identity.refs.iterator.flatMap(ref => cache.get(ref.caller)).find(!_.expired(now))
-  }
-
-  def size: Int = cache.size
+class AllowlistStore(hashKey: String, store: SharedStateStore, logger: Logger, maxPending: Int = 10000)(using ec: ExecutionContext)
+    extends SharedRegister[AllowlistEntry](hashKey, store, logger, "allowlist", AllowlistEntry.read, maxPending) {
 
   def all: Seq[AllowlistEntry] = {
     val now = System.currentTimeMillis()
@@ -102,52 +82,21 @@ class AllowlistStore(hashKey: String, store: SharedStateStore, logger: Logger)(u
       until: Option[Long] = None
   ): Future[AllowlistEntry] = {
     val entry = AllowlistEntry(ref, reason, addedBy, System.currentTimeMillis(), until)
-    // local first, like a ban: the node the operator is talking to honours it immediately
-    cache.put(ref.caller, entry)
-    store
-      .hset(hashKey, ref.key, Json.stringify(entry.json))
-      .map { _ =>
-        logger.info(s"allowlisted ${ref.key} — $reason")
-        entry
+    decide(ref, new PendingWrite(Some(entry), entry.decidedAt))(share(entry)).map { result =>
+      result match {
+        case Success(_)   => logger.info(s"allowlisted ${ref.key} — $reason")
+        case Failure(err) => logger.error(s"could not share the allowlist entry for ${ref.key}, it stays local to this node until it is", err)
       }
-      .recover { case err: Throwable =>
-        logger.error(s"could not share the allowlist entry for ${ref.key}, it stays local to this node", err)
-        entry
-      }
+      entry
+    }
   }
 
-  def remove(ref: IdentityRef): Future[Boolean] = {
-    cache.remove(ref.caller)
-    CallerFields.of(store, hashKey, ref).flatMap(store.hdel(hashKey, _)).map(_ => true).recover { case _ => false }
-  }
-
-  // -----------------------------------------------------------------------------------------------
-  // off the request path
-  // -----------------------------------------------------------------------------------------------
-
-  def refresh(): Future[Int] = {
-    val now = System.currentTimeMillis()
-    store
-      .hgetall(hashKey)
-      .flatMap { raw =>
-        val entries         = raw.values.toSeq.flatMap(v => Try(Json.parse(v)).toOption.flatMap(AllowlistEntry.read))
-        val (live, expired) = entries.partition(!_.expired(now))
-        cache.keySet.diff(live.map(_.ref.caller).toSet).foreach(cache.remove)
-        live.foreach(entry => cache.put(entry.ref.caller, entry))
-        lastRefresh = now
-        lastError = None
-        if (expired.isEmpty) live.size.vfuture
-        else store.hdel(hashKey, expired.map(_.ref.key)).map(_ => live.size).recover { case _ => live.size }
-      }
-      .recover { case err: Throwable =>
-        // unlike the ban list, dropping this one would make the fabric *more* aggressive, so the
-        // stale copy is kept for exactly the same reason: fail in the direction nobody has to
-        // apologise for
-        lastError = Some(err.getMessage)
-        logger.warn(s"could not refresh the allowlist, keeping ${cache.size} local entries", err)
-        cache.size
-      }
-  }
+  /** True once it is shared. When it could not be, the entry is gone on this node alone until it is. */
+  def remove(ref: IdentityRef): Future[Boolean] =
+    lift(ref).map { result =>
+      result.failed.foreach(err => logger.error(s"could not share that ${ref.key} is not on the allowlist any more, it stays local to this node until it is", err))
+      result.isSuccess
+    }
 
   def status: JsValue = Json.obj(
     "entries"      -> cache.size,

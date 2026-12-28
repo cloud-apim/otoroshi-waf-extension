@@ -123,6 +123,52 @@ class RuleFeedIT extends munit.FunSuite {
     }
   }
 
+  test("a version whose key is not trusted anymore is not installed, neither from its delay nor by a rollback") {
+    val id      = s"rule-feed_it_${System.nanoTime()}"
+    val next    = keys()
+    val delay   = Json.obj("promotion_delay_seconds" -> 3600)
+    val rotated = Json.obj("trusted_keys" -> Json.arr(publicKey(next)))
+    val servers = Seq(
+      envelope(bundle("v1", 1000L, lfiPack()), signer),
+      envelope(bundle("v2", 2000L, lfiPack()), signer, next),
+      envelope(bundle("v3", 3000L, lfiPack()), signer)
+    ).map(serve)
+    def at(version: Int, extra: JsObject = Json.obj()) = feed(id, s"http://127.0.0.1:${servers(version - 1).port}/b", extra)
+    def installed = ruleset(id, "lfi-guard").flatMap(_.metadata.get("feed_version"))
+    try {
+      await(ext.feeds.refresh(at(1, delay)))
+      val revoked = await(ext.feeds.promote(at(1, delay ++ rotated)))
+      assert(revoked.left.exists(_.contains("still trusted")), s"$revoked")
+      assertEquals(installed, None)
+      val after   = await(ext.feeds.state(id))
+      assertEquals(after.pending.map(_.version), None, "it is not tried again at every tick")
+      assert(after.lastError.exists(_.contains("still trusted")), s"${after.lastError}")
+
+      await(ext.feeds.refresh(at(1)))
+      assertEquals(installed, Some("v1"), "its key is trusted again")
+
+      // two signatures: the key it was checked with is gone, the feed still serves it with one that is trusted
+      await(ext.feeds.refresh(at(2, delay)))
+      val waiting = await(ext.feeds.refresh(at(2, delay ++ rotated)))
+      assertEquals(waiting.pending.map(_.version), Some("v2"))
+      val kept    = await(ext.feeds.promote(at(2, delay ++ rotated)))
+      assertEquals(kept.map(_.active.map(_.version)), Right(Some("v2")))
+      assertEquals(installed, Some("v2"))
+
+      val back    = await(ext.feeds.rollback(at(2, rotated)))
+      assert(back.left.exists(_.contains("still trusted")), s"$back")
+      assertEquals(installed, Some("v2"))
+
+      // the signature is not asked for by a feed that takes unsigned bundles
+      await(ext.feeds.refresh(at(3, delay)))
+      val open    = await(ext.feeds.promote(at(3, delay ++ rotated ++ Json.obj("allow_unsigned" -> true))))
+      assertEquals(open.map(_.active.map(_.version)), Right(Some("v3")))
+    } finally {
+      Gateway.delete(s"/apis/waf.extensions.cloud-apim.com/v1/rule-feeds/$id")
+      servers.foreach(_.stop())
+    }
+  }
+
   /** A second pack, refusing a scanner by its user agent. */
   private def scannerPack(expectOnScanner: String = "block"): JsObject = Json.obj(
     "id"    -> "scanner-guard",
@@ -223,7 +269,9 @@ class RuleFeedIT extends munit.FunSuite {
     val v1      = serve(envelope(bundle("v1", 1000L, lfiPack(), scannerPack(expectOnScanner = "pass")), signer))
     val v2      = serve(envelope(bundle("v2", 2000L, lfiPack(), scannerPack()), signer, next))
     val v3      = serve(envelope(bundle("v3", 3000L, lfiPack(), scannerPack(expectOnScanner = "pass")), next))
-    val urls    = Seq(v1, v2, v3).map(s => s"http://127.0.0.1:${s.port}/b")
+    // other content under the name of the second version, signed by the other key only
+    val v2bis   = serve(envelope(bundle("v2", 2001L, lfiPack(), scannerPack()), next))
+    val urls    = Seq(v1, v2, v3, v2bis).map(s => s"http://127.0.0.1:${s.port}/b")
     val only    = Json.obj("packs" -> Json.arr("lfi-guard"))
     val rotated = Json.obj("trusted_keys" -> Json.arr(publicKey(next)))
     try {
@@ -240,8 +288,8 @@ class RuleFeedIT extends munit.FunSuite {
       assertEquals(ruleset(id, "lfi-guard").flatMap(_.metadata.get("feed_version")), Some("v2"))
       assertEquals(packs(id), Map("lfi-guard" -> true))
 
-      // a pack of a version signed by a key that is not trusted anymore
-      val untrusted = await(ext.feeds.refresh(feed(id, urls(1), rotated)))
+      // a pack of a version signed by a key that is not trusted anymore: what is served now is not what is installed
+      val untrusted = await(ext.feeds.refresh(feed(id, urls(3), rotated)))
       assert(untrusted.lastError.exists(_.contains("still trusted")), s"${untrusted.lastError}")
       assertEquals(packs(id), Map("lfi-guard" -> true))
 
@@ -261,7 +309,7 @@ class RuleFeedIT extends munit.FunSuite {
       assertEquals((fixed.lastError, packs(id)), (None, Map("lfi-guard" -> false, "scanner-guard" -> true)))
     } finally {
       Gateway.delete(s"/apis/waf.extensions.cloud-apim.com/v1/rule-feeds/$id")
-      Seq(v1, v2, v3).foreach(_.stop())
+      Seq(v1, v2, v3, v2bis).foreach(_.stop())
     }
   }
 

@@ -58,6 +58,11 @@ first, and move it to the blocking config once its matches look right.
 | **Promote** | Install the version waiting for its promotion delay at once |
 | **Roll back** | Put the previous version back. The version rolled back from is not installed again; the next newer one is |
 
+Whichever way a version is installed, it must be signed by a key that is trusted at that moment. Remove
+a key from `trusted_keys`, and a version it signed is no longer installed, neither at the end of its
+promotion delay nor by a rollback, and the feed says why. What is installed already stays. When you
+replace a key, keep the old one until you no longer want to go back to a version it signed.
+
 They are in the feed's form in the backoffice, and on the **Rule feeds** page of Threat Studio, where
 the WAF rulesets page also says which rulesets a feed manages. In a leader/worker cluster only the
 leader fetches and installs; workers get the rulesets like any entity.
