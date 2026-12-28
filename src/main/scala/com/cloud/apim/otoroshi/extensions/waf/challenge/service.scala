@@ -120,7 +120,7 @@ class ChallengeService(
     } else {
       val form = Seq(
         Some(s"secret=${enc(provider.secretKey)}"),
-        Some(s"response=${enc(token)}"),
+        Some(s"${enc(provider.verifyParam)}=${enc(token)}"),
         ip.map(v => s"remoteip=${enc(v)}")
       ).flatten.mkString("&")
       http

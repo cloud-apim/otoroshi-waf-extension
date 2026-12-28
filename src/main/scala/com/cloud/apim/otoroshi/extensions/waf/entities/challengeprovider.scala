@@ -49,6 +49,7 @@ final case class ChallengeProvider(
     widgetHtml: String = "",
     responseField: String = "",
     verifyUrl: String = "",
+    verifyParam: String = ChallengePresets.defaultVerifyParam,
     siteKey: String = "",
     secretKey: String = "",
     // interstitial copy
@@ -91,6 +92,16 @@ object ChallengeProvider {
       .getOrElse(if (vendor) "vendor" else "pow")
   }
 
+  /** A provider stored before `verify_param` existed sends what its preset says. */
+  private def verifyParamOf(json: JsValue): String =
+    json
+      .select("verify_param")
+      .asOpt[String]
+      .map(_.trim)
+      .filter(_.nonEmpty)
+      .orElse(json.select("preset_ref").asOpt[String].flatMap(ChallengePresets.find).map(_.verifyParam))
+      .getOrElse(ChallengePresets.defaultVerifyParam)
+
   val format: Format[ChallengeProvider] = new Format[ChallengeProvider] {
     override def writes(o: ChallengeProvider): JsValue = o.location.jsonWithKey ++ Json.obj(
       "id"                    -> o.id,
@@ -114,6 +125,7 @@ object ChallengeProvider {
       "widget_html"           -> o.widgetHtml,
       "response_field"        -> o.responseField,
       "verify_url"            -> o.verifyUrl,
+      "verify_param"          -> o.verifyParam,
       "site_key"              -> o.siteKey,
       "secret_key"            -> o.secretKey,
       "title"                 -> o.title,
@@ -143,6 +155,7 @@ object ChallengeProvider {
         widgetHtml = json.select("widget_html").asOpt[String].getOrElse(""),
         responseField = json.select("response_field").asOpt[String].getOrElse(""),
         verifyUrl = json.select("verify_url").asOpt[String].getOrElse(""),
+        verifyParam = verifyParamOf(json),
         siteKey = json.select("site_key").asOpt[String].getOrElse(""),
         secretKey = json.select("secret_key").asOpt[String].getOrElse(""),
         title = json.select("title").asOpt[String].getOrElse("Checking your browser"),
@@ -218,6 +231,8 @@ final case class ChallengePreset(
     widgetHtml: String,
     responseField: String,
     verifyUrl: String,
+    // the parameter of the siteverify call that carries the answer
+    verifyParam: String = ChallengePresets.defaultVerifyParam,
     notes: Option[String] = None
 ) {
   def json: JsValue = Json.obj(
@@ -229,11 +244,15 @@ final case class ChallengePreset(
     "widget_html"       -> widgetHtml,
     "response_field"    -> responseField,
     "verify_url"        -> verifyUrl,
+    "verify_param"      -> verifyParam,
     "notes"             -> notes
   )
 }
 
 object ChallengePresets {
+
+  /** What most siteverify apis call the answer. */
+  val defaultVerifyParam: String = "response"
 
   val entries: Seq[ChallengePreset] = Seq(
     ChallengePreset(
@@ -245,7 +264,8 @@ object ChallengePresets {
       widgetHtml = """<div class="frc-captcha" data-sitekey="__SITE_KEY__"></div>""",
       responseField = "frc-captcha-solution",
       verifyUrl = "https://api.friendlycaptcha.com/api/v1/siteverify",
-      notes = Some("Friendly Captcha has more than one API generation. Confirm the widget and siteverify urls against your account before enabling.")
+      verifyParam = "solution",
+      notes = Some("These settings are for the v1 api of Friendly Captcha, the only one supported: v2 wants its key in a header. Confirm that your account has v1 before enabling.")
     ),
     ChallengePreset(
       id = "captcha-eu",
@@ -297,6 +317,7 @@ object ChallengePresets {
     widgetScriptUrl = preset.widgetScriptUrl,
     widgetHtml = preset.widgetHtml,
     responseField = preset.responseField,
-    verifyUrl = preset.verifyUrl
+    verifyUrl = preset.verifyUrl,
+    verifyParam = preset.verifyParam
   )
 }

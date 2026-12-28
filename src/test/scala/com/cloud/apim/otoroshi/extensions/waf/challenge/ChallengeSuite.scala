@@ -4,7 +4,7 @@ import com.cloud.apim.otoroshi.extensions.waf.entities.{ChallengePresets, Challe
 import com.cloud.apim.otoroshi.extensions.waf.reputation.{HttpCall, HttpResult, ReputationHttpClient}
 import com.cloud.apim.otoroshi.extensions.waf.security.InMemorySharedStateStore
 import play.api.Logger
-import play.api.libs.json.Json
+import play.api.libs.json.{JsObject, Json}
 
 import scala.concurrent.duration.*
 import scala.concurrent.{Await, ExecutionContext, Future}
@@ -167,6 +167,56 @@ class ChallengeServiceSuite extends munit.FunSuite {
     val result = await(service(no).verify(vendor, Json.obj("token" -> "abc"), None, None))
     assert(result.left.exists(_.contains("invalid-input-response")))
   }
+
+  /** The form a stored provider sends to have the answer `abc` verified. */
+  private def formOf(stored: JsObject): Set[String] = {
+    var sent     = ""
+    val recorder = new ReputationHttpClient {
+      override def call(request: HttpCall): Future[HttpResult] = {
+        sent = request.body.map(_.as[String]).getOrElse("")
+        Future.successful(HttpResult(200, """{"success":true}""".getBytes("UTF-8"), Map.empty))
+      }
+    }
+    val vendor   = ChallengeProvider.format
+      .reads(Json.obj("id" -> "p", "name" -> "p", "type" -> "vendor", "verify_url" -> "https://example.com/verify", "secret_key" -> "k") ++ stored)
+      .get
+    assert(await(service(recorder).verify(vendor, Json.obj("token" -> "abc"), None, None)).isRight)
+    sent.split("&").toSet
+  }
+
+  test("an answer is sent under the name its provider wants") {
+    assertEquals(formOf(Json.obj()), Set("secret=k", "response=abc"))
+    assertEquals(formOf(Json.obj("verify_param" -> "solution")), Set("secret=k", "solution=abc"))
+    assertEquals(formOf(Json.obj("preset_ref" -> "turnstile")), Set("secret=k", "response=abc"))
+    assertEquals(formOf(Json.obj("preset_ref" -> "gone")), Set("secret=k", "response=abc"))
+  }
+
+  test("a Friendly Captcha provider stored without that name, or with a blank one, sends what its api wants") {
+    assertEquals(formOf(Json.obj("preset_ref" -> "friendly-captcha")), Set("secret=k", "solution=abc"))
+    assertEquals(formOf(Json.obj("preset_ref" -> "friendly-captcha", "verify_param" -> " ")), Set("secret=k", "solution=abc"))
+    assertEquals(formOf(Json.obj("preset_ref" -> "friendly-captcha", "verify_param" -> "response")), Set("secret=k", "response=abc"))
+  }
+}
+
+/** The script of the page needs a browser: this holds what can be told of it by reading it. */
+class InterstitialSuite extends munit.FunSuite {
+
+  private def pageOf(kind: String): String =
+    Interstitial.render(ChallengeProvider(id = "p", name = "p", kind = kind), IssuedChallenge("c", Json.obj("kind" -> kind, "challenge" -> "c", "difficulty" -> 8)))
+
+  test("the page does not need what a browser keeps for the pages served with TLS") {
+    assert(!pageOf("pow").contains("crypto."), "crypto.subtle is undefined on a page served without TLS")
+  }
+
+  test("the page says it when its worker fails, or can not be created") {
+    val page = pageOf("pow")
+    assert(page.contains("worker.onerror = "), "an error in the worker is only told to its onerror")
+    assert(page.contains("catch (e) { failed();"), "a content security policy can make the creation throw")
+  }
+
+  test("a widget that writes its state where its answer goes is waited for") {
+    assert(pageOf("vendor").contains("""el.value.charAt(0) !== '.'"""), "Friendly Captcha writes .UNSTARTED, .FETCHING, .UNFINISHED…")
+  }
 }
 
 class ChallengeProviderSuite extends munit.FunSuite {
@@ -198,8 +248,13 @@ class ChallengeProviderSuite extends munit.FunSuite {
     assert(eu.notes.exists(_.contains("dashboard")), "it must tell the operator where to get them")
   }
 
+  test("a provider made from a preset sends the answer under the name of that preset") {
+    val params = ChallengePresets.entries.map(p => p.id -> ChallengePresets.apply(p, "challenge-provider_test").verifyParam).toMap
+    assertEquals(params, Map("friendly-captcha" -> "solution", "captcha-eu" -> "response", "turnstile" -> "response", "hcaptcha" -> "response"))
+  }
+
   test("the entity round-trips") {
-    val p    = ChallengeProvider(id = "p", name = "p", difficultyFloor = 20, bindUa = false, cookieName = "c")
+    val p    = ChallengeProvider(id = "p", name = "p", difficultyFloor = 20, bindUa = false, cookieName = "c", verifyParam = "solution")
     val back = ChallengeProvider.format.reads(ChallengeProvider.format.writes(p)).get
     assertEquals(back, p)
   }

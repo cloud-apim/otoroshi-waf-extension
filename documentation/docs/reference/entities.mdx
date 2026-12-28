@@ -229,8 +229,11 @@ decision stays in one place. See [verified crawlers](../bots/crawlers.mdx).
 `type` used to be named `kind`, which is still read when there is no `type`.
 
 `type: vendor` adds `preset_ref`, `widget_script_url`, `widget_html`, `response_field`,
-`verify_url`, `site_key` and `secret_key`. The **Challenge presets** page fills those in for
-Friendly Captcha, captcha.eu, Turnstile and hCaptcha. See [challenges](../bots/challenge.mdx).
+`verify_url`, `verify_param`, `site_key` and `secret_key`. The **Challenge presets** page fills those
+in for Friendly Captcha, captcha.eu, Turnstile and hCaptcha. See [challenges](../bots/challenge.mdx).
+
+`verify_param` is the parameter of the siteverify call that carries the answer. When it is empty, it
+is the one of the preset the provider was made from, `response` without a preset.
 
 ## HoneypotPolicy
 

@@ -21,6 +21,10 @@ No third-party service. No external script. No personal data. No consent banner.
 it deployable in European enterprise and public-sector contexts where a CAPTCHA vendor is a
 procurement conversation rather than a config change.
 
+The page carries its own SHA-256, so it works on a route served without TLS too. It computes in a
+web worker made from a `blob:` url: if something adds a content security policy to the page, it has to
+allow that worker (`worker-src blob:`). The page tells the visitor when the check could not run.
+
 | Field | Default | What it does |
 |---|---|---|
 | `difficulty_floor` | `18` | Leading zero bits demanded at score 0 |
@@ -76,6 +80,11 @@ it runs — which for a European deployment is usually the deciding factor.*
 For deployments whose procurement requires a named product. Set the type to `vendor` and fill in a
 widget script, the response field name, a siteverify URL and your keys.
 
+The answer is posted to the siteverify URL as a form, with the secret key in `secret`, the address of
+the caller in `remoteip` and the answer in the parameter named by `verify_param`: `response` for most
+vendors, `solution` for Friendly Captcha. An answer field that holds a value with a leading dot, as
+`.UNSTARTED`, is a widget still working: the page waits for the answer.
+
 There is deliberately **no per-vendor code**: a vendor is a handful of URLs and field names, which
 makes adding one a configuration change and stops this extension shipping hardcoded endpoints that
 quietly rot.
@@ -84,7 +93,7 @@ quietly rot.
 
 | Preset | Operated from | Note |
 |---|---|---|
-| Friendly Captcha | Germany (Munich) | Proof-of-work based, GDPR by default — the closest commercial equivalent to the built-in one |
+| Friendly Captcha | Germany (Munich) | Proof-of-work based, GDPR by default — the closest commercial equivalent to the built-in one. For its v1 api: v2 wants its key in a header, which is not supported |
 | captcha.eu | Austria | Endpoints are not shipped: take them from your dashboard |
 | Cloudflare Turnstile | United States | Strong behavioural signals; check your privacy posture |
 | hCaptcha | United States | |
