@@ -104,22 +104,51 @@ final case class CloudApimSecurityAlertEvent(alert: SecurityAlert) extends Analy
  */
 object AlertPayloads {
 
+  /**
+   * A value inside a Slack `mrkdwn` text, where `<…>` is a link or a mention.
+   *
+   * An alert repeats what a caller sent — a file name, a path — so nothing in it is markup. Cut on
+   * whole characters: half an entity would show as it is.
+   */
+  private def mrkdwn(text: String, max: Int = 1800): String = {
+    val out = new StringBuilder()
+    text.iterator
+      .map {
+        case '&' => "&amp;"
+        case '<' => "&lt;"
+        case '>' => "&gt;"
+        case c   => c.toString
+      }
+      .takeWhile(piece => out.length + piece.length <= max)
+      .foreach(out.append)
+    out.toString
+  }
+
+  /** A text Slack takes as it is: `verbatim` keeps it from turning names and addresses into links. */
+  private def mrkdwnText(text: String): JsObject = Json.obj("type" -> "mrkdwn", "text" -> text, "verbatim" -> true)
+
+  /** A value inside a card, whose texts are Markdown: a bracket would open a link. */
+  private def markdown(text: String): String =
+    text.flatMap {
+      case c @ ('\\' | '[' | ']') => s"\\$c"
+      case c                      => c.toString
+    }
+
   def slack(a: SecurityAlert): JsValue = {
-    val fields = a.facts.take(10).map { case (k, v) => Json.obj("type" -> "mrkdwn", "text" -> s"*$k*\n$v") }
+    val fields = a.facts.take(10).map { case (k, v) => mrkdwnText(s"*${mrkdwn(k, 100)}*\n${mrkdwn(v)}") }
     Json.obj(
       // what a notification shows when the blocks cannot be displayed
-      "text"   -> s"[${a.severityName}] ${a.title}",
+      "text"   -> s"[${a.severityName}] ${mrkdwn(a.title)}",
       "blocks" -> JsArray(
         Seq(
           Json.obj("type" -> "header", "text" -> Json.obj("type" -> "plain_text", "text" -> a.title.take(150))),
-          Json.obj("type" -> "section", "text" -> Json.obj("type" -> "mrkdwn", "text" -> a.summary.take(2900)))
+          Json.obj("type" -> "section", "text" -> mrkdwnText(mrkdwn(a.summary, 2900)))
         ) ++ Option.when(fields.nonEmpty)(Json.obj("type" -> "section", "fields" -> JsArray(fields))).toSeq ++ Seq(
           Json.obj(
             "type"     -> "context",
             "elements" -> Json.arr(
-              Json.obj(
-                "type" -> "mrkdwn",
-                "text" -> (s"${a.severityName} · rule *${a.ruleName}* · node ${a.node}" + a.link.fold("")(l => s" · <$l|open the console>"))
+              mrkdwnText(
+                s"${a.severityName} · rule *${mrkdwn(a.ruleName)}* · node ${mrkdwn(a.node)}" + a.link.fold("")(l => s" · <${mrkdwn(l)}|open the console>")
               )
             )
           )
@@ -138,12 +167,12 @@ object AlertPayloads {
           "type"    -> "AdaptiveCard",
           "version" -> "1.4",
           "body"    -> Json.arr(
-            Json.obj("type" -> "TextBlock", "size" -> "Medium", "weight" -> "Bolder", "text" -> a.title, "wrap" -> true),
-            Json.obj("type" -> "TextBlock", "text" -> a.summary, "wrap" -> true),
+            Json.obj("type" -> "TextBlock", "size" -> "Medium", "weight" -> "Bolder", "text" -> markdown(a.title), "wrap" -> true),
+            Json.obj("type" -> "TextBlock", "text" -> markdown(a.summary), "wrap" -> true),
             Json.obj(
               "type"  -> "FactSet",
               "facts" -> JsArray((("Severity", a.severityName) +: a.facts :+ ("Rule", a.ruleName)).map { case (k, v) =>
-                Json.obj("title" -> k, "value" -> v)
+                Json.obj("title" -> k, "value" -> markdown(v))
               })
             )
           ),
