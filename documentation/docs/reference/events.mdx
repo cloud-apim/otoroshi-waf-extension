@@ -43,7 +43,10 @@ land where an Elastic pipeline already looks for them.
         "tag": "reputation:firehol1", "confidence": 1.0, "effective_weight": 50 }
     ]
   },
-  "otoroshi": { "route_id": "route_...", "route_name": "public-api", "node": "otoroshi-node-1" },
+  "otoroshi": {
+    "route_id": "route_...", "route_name": "public-api", "node": "otoroshi-node-1",
+    "api_id": "api_...", "api_ref": { "api": "api_...", "plan": "plan_...", "sub": "api-subscription_..." }
+  },
   "incident": { "id": "...", "count": 34 },
   "message":  "score 75 reached tier 70 (tarpit)",
   "decision": { "action": "tarpit", "score": 75, "tier": 1, "dry_run": true, "enforced": false, "held_ms": 0 }
@@ -57,6 +60,7 @@ land where an Elastic pipeline already looks for them.
 | `event.outcome` | `blocked` when it was enforced, `observed` in dry run |
 | `event.severity` | `1` to `4`, derived from the score |
 | `threat.signals[]` | Full attribution — which detector contributed what, and how sure it was |
+| `otoroshi.api_ref` | On the route of an `Api`, the plan of the call and the subscription of its key. `plan` is `null` for a call refused before any plan identified it, `sub` for a plan without subscriptions, and the whole object outside an `Api` |
 | `incident.count` | How many events this identity has already produced in the window |
 | `decision.enforced` | The unambiguous answer to "did this actually do anything" |
 | `decision.held_ms` | How long the request was held before the action took effect: a tarpit, or a [slow refusal](../fabric/policies.mdx#refusing-slowly). `0` when it was not |
