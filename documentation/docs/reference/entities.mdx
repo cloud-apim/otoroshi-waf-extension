@@ -214,7 +214,7 @@ decision stays in one place. See [verified crawlers](../bots/crawlers.mdx).
 | Field | Type | Default |
 |---|---|---|
 | `enabled` | boolean | `true` |
-| `kind` | `pow` \| `vendor` | `pow` |
+| `type` | `pow` \| `vendor` | `pow` |
 | `difficulty_floor` | number | `18` — leading zero bits at the low end |
 | `difficulty_ceiling` | number | `24` — reached by a high-scoring caller |
 | `challenge_ttl_seconds` | number | `300` |
@@ -224,7 +224,9 @@ decision stays in one place. See [verified crawlers](../bots/crawlers.mdx).
 | `bind_ip` / `bind_ua` | boolean | `true` — clearance is not transferable |
 | `title` / `message` | string | interstitial copy |
 
-`kind: vendor` adds `preset_ref`, `widget_script_url`, `widget_html`, `response_field`,
+`type` used to be named `kind`, which is still read when there is no `type`.
+
+`type: vendor` adds `preset_ref`, `widget_script_url`, `widget_html`, `response_field`,
 `verify_url`, `site_key` and `secret_key`. The **Challenge presets** page fills those in for
 Friendly Captcha, captcha.eu, Turnstile and hCaptcha. See [challenges](../bots/challenge.mdx).
 
@@ -290,13 +292,15 @@ See [alerting](../fabric/alerting.mdx).
 | Field | Type | Default |
 |---|---|---|
 | `enabled` | boolean | `true` |
-| `kind` | `clamd` \| `icap` | `clamd` |
+| `type` | `clamd` \| `icap` | `clamd` |
 | `host` | string | `127.0.0.1` |
 | `port` | number | `3310` for clamd, `1344` for ICAP |
 | `service` | string | `avscan` — ICAP only |
 | `icap_mode` | `respmod` \| `reqmod` | `respmod` |
 | `timeout_millis` | number | `30000` |
 | `max_file_size` | number | `26214400` — keep it under what the scanner accepts |
+
+`type` used to be named `kind`, which is still read when there is no `type`.
 
 See [malware scanning](../waf/uploads.mdx#malware-scanning).
 

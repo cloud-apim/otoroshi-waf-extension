@@ -83,7 +83,7 @@ export function BotsPage() {
         createLabel="New provider"
         emptyTitle="No challenge provider"
         emptyBody={<p className="muted">A threat policy tier set to <code>challenge</code> needs one of these to have anything to serve.</p>}
-        columns={[{ key: 'kind', label: 'Kind', render: (e) => e.kind || 'pow' }]}
+        columns={[{ key: 'type', label: 'Type', render: (e) => e.type || 'pow' }]}
       />
 
       <Modal open={!!robots} title="Generated robots.txt" onClose={() => setRobots(null)} size="lg">

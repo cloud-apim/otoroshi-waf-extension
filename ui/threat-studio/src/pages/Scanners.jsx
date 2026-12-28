@@ -45,8 +45,8 @@ export function ScannersPage() {
         emptyTitle="No malware scanner"
         emptyBody={<p className="muted">A clamd socket, or an ICAP server from an antivirus vendor.</p>}
         columns={[
-          { key: 'kind', label: 'Protocol', render: (e) => e.kind },
-          { key: 'at', label: 'At', render: (e) => `${e.host}:${e.port}${e.kind === 'icap' ? '/' + e.service : ''}` },
+          { key: 'type', label: 'Protocol', render: (e) => e.type },
+          { key: 'at', label: 'At', render: (e) => `${e.host}:${e.port}${e.type === 'icap' ? '/' + e.service : ''}` },
           { key: 'timeout', label: 'Timeout', render: (e) => `${e.timeout_millis} ms` },
           {
             key: 'test',

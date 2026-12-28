@@ -303,12 +303,12 @@ POST /extensions/cloud-apim/extensions/waf/security/_robots_txt
 Only needed if you want a `challenge` tier — the rung between `tarpit`, which annoys everyone
 equally, and `deny`, which costs a false positive everything.
 
-**Threat Protection → Challenge providers → Add item**, kind `pow`:
+**Threat Protection → Challenge providers → Add item**, type `pow`:
 
 ```json
 {
   "name": "pow",
-  "kind": "pow",
+  "type": "pow",
   "difficulty_floor": 18,
   "difficulty_ceiling": 24,
   "challenge_ttl_seconds": 300,
