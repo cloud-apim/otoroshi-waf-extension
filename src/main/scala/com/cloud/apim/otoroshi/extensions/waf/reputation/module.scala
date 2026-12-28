@@ -439,6 +439,8 @@ class ReputationModule(env: Env, extensionId: AdminExtensionId, configuration: C
     if (body.select("asn").asOpt[Boolean].contains(true)) return handleRefreshAsn()
     if (body.select("geo").asOpt[Boolean].contains(true)) return handleRefreshGeo()
     val requested = body.select("feed").asOptString
+    // naming a feed is asking for what it serves now, even what it was rolled back from. Refreshing them all is not
+    requested.foreach(states.registry.liftRollback)
     val feeds     = requested match {
       case Some(id) => states.threatFeed(id).toSeq
       case None     => states.allThreatFeeds().filter(_.usable)

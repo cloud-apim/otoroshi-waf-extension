@@ -5,6 +5,7 @@ import play.api.libs.json.*
 import play.api.libs.typedmap.TypedKey
 
 import scala.collection.concurrent.TrieMap
+import scala.concurrent.duration.FiniteDuration
 
 /** A single reason why an address was flagged, kept with enough context to be explainable. */
 final case class ReputationHit(
@@ -63,6 +64,17 @@ object ReputationKeys {
   val VerdictKey: TypedKey[ReputationVerdict] = TypedKey[ReputationVerdict]("cloud-apim.reputation.Verdict")
 }
 
+/** When a source is read again: after its interval, or soon after a failure, without hammering a source that is down. */
+object RefreshSchedule {
+
+  val RetryMillis: Long = 5 * 60 * 1000L
+
+  def isDue(fetchedAt: Long, error: Option[String], interval: FiniteDuration, now: Long, retryMillis: Long = RetryMillis): Boolean = {
+    val wait = if (error.isDefined) math.min(retryMillis, interval.toMillis) else interval.toMillis
+    now - fetchedAt >= wait
+  }
+}
+
 /** An immutable, atomically swapped view of one feed's content. */
 final case class FeedSnapshot(
     feedId: String,
@@ -73,28 +85,38 @@ final case class FeedSnapshot(
     etag: Option[String],
     lastModified: Option[String],
     notModified: Boolean,
-    error: Option[String]
+    error: Option[String],
+    // the url that was asked, which is the only one its `ETag` means something to
+    url: String = "",
+    // what an operator rolled back from: it stays out until the feed serves something else
+    rolledBackFrom: Option[FeedSnapshot] = None
 ) {
+
+  /** The same content for a feed that now reads `newUrl`, without what only made sense for the previous one. */
+  def readFrom(newUrl: String): FeedSnapshot =
+    if (url == newUrl) this else copy(url = newUrl, etag = None, lastModified = None, rolledBackFrom = None)
+
   def json: JsValue = Json.obj(
-    "feed_id"       -> feedId,
-    "entries"       -> entries,
-    "ranges"        -> ranges.size,
-    "rejected"      -> rejected,
-    "fetched_at"    -> fetchedAt,
-    "etag"          -> etag,
-    "last_modified" -> lastModified,
-    "not_modified"  -> notModified,
-    "error"         -> error
+    "feed_id"          -> feedId,
+    "entries"          -> entries,
+    "ranges"           -> ranges.size,
+    "rejected"         -> rejected,
+    "fetched_at"       -> fetchedAt,
+    "etag"             -> etag,
+    "last_modified"    -> lastModified,
+    "not_modified"     -> notModified,
+    "error"            -> error,
+    "rolled_back_from" -> rolledBackFrom.map(s => Json.obj("entries" -> s.entries, "ranges" -> s.ranges.size, "etag" -> s.etag))
   )
 }
 
 object FeedSnapshot {
-  def failed(feedId: String, error: String, previous: Option[FeedSnapshot]): FeedSnapshot = {
+  def failed(feed: ThreatFeed, error: String, previous: Option[FeedSnapshot]): FeedSnapshot = {
     previous match {
       // a failed refresh must never empty a feed — keep serving the last good content and surface the error
       case Some(prev) => prev.copy(error = Some(error), fetchedAt = System.currentTimeMillis())
       case None       =>
-        FeedSnapshot(feedId, IpRangeSet.empty, 0, 0, System.currentTimeMillis(), None, None, false, Some(error))
+        FeedSnapshot(feed.id, IpRangeSet.empty, 0, 0, System.currentTimeMillis(), None, None, false, Some(error), feed.url)
     }
   }
 }
@@ -138,13 +160,17 @@ final class CrowdSecStore {
 
   def size: Int = exact.size + ranges.size
 
+  // an ipv6 address has many spellings: CrowdSec writes `2001:db8::1`, the JVM `2001:db8:0:0:0:0:0:1`. Both sides
+  // are compared in the JVM's, which also reads an ipv4 address mapped in ipv6 as the ipv4 one
+  private def normalized(value: String): String = GeoLocation.address(value).map(_.getHostAddress).getOrElse(value)
+
   def applyDelta(added: Seq[CrowdSecDecision], deleted: Seq[CrowdSecDecision]): Unit = {
     var rangesTouched = false
     deleted.foreach { decision =>
       if (decision.scope.equalsIgnoreCase("range")) {
         if (ranges.remove(decision.value).isDefined) rangesTouched = true
       } else {
-        exact.remove(decision.value)
+        exact.remove(normalized(decision.value))
       }
     }
     added.foreach { decision =>
@@ -152,7 +178,7 @@ final class CrowdSecStore {
         ranges.put(decision.value, decision)
         rangesTouched = true
       } else {
-        exact.put(decision.value, decision)
+        exact.put(normalized(decision.value), decision)
       }
     }
     if (rangesTouched) {
@@ -169,9 +195,10 @@ final class CrowdSecStore {
   }
 
   def lookup(ip: String): Option[CrowdSecDecision] = {
-    exact.get(ip).orElse {
+    val address = normalized(ip)
+    exact.get(address).orElse {
       // the range index answers first; the scan only runs on an actual hit, and range decisions are few
-      if (rangeSet.contains(ip)) ranges.values.find(d => IpRangeSet.build(Seq(d.value)).set.contains(ip))
+      if (rangeSet.contains(address)) ranges.values.find(d => IpRangeSet.build(Seq(d.value)).set.contains(address))
       else None
     }
   }
@@ -208,17 +235,28 @@ final class ReputationRegistry {
   def putSnapshot(snapshot: FeedSnapshot): Unit = {
     snapshots.get(snapshot.feedId).foreach { current =>
       if (current.error.isEmpty && snapshot.error.isEmpty && !snapshot.notModified) {
-        previous.put(snapshot.feedId, current)
+        previous.put(snapshot.feedId, current.copy(rolledBackFrom = None))
       }
     }
     snapshots.put(snapshot.feedId, snapshot)
   }
 
+  /** Puts the previous generation back, and remembers the one it replaces so that the next refresh does not undo it. */
   def rollbackSnapshot(feedId: String): Option[FeedSnapshot] = {
-    previous.remove(feedId).map { restored =>
+    previous.remove(feedId).map { generation =>
+      val restored = snapshots.get(feedId) match {
+        case Some(current) => generation.readFrom(current.url).copy(rolledBackFrom = Some(current.copy(rolledBackFrom = None)))
+        case None          => generation
+      }
       snapshots.put(feedId, restored)
       restored
     }
+  }
+
+  /** Lets the content a feed was rolled back from come in again. */
+  def liftRollback(feedId: String): Unit = {
+    snapshots.updateWith(feedId)(_.map(_.copy(rolledBackFrom = None)))
+    ()
   }
 
   def removeSnapshot(feedId: String): Unit = {

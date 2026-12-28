@@ -92,7 +92,8 @@ class EnvHttpClient(env: Env) extends ReputationHttpClient {
       }
   }
 
-  override def call(request: HttpCall): Future[HttpResult] = {
+  // delegated: the client throws on a url it cannot read, and that is a failed call like any other
+  override def call(request: HttpCall): Future[HttpResult] = Future.delegate {
     val base = env.Ws
       .url(request.url)
       .withRequestTimeout(request.timeout)

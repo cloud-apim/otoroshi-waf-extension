@@ -72,7 +72,11 @@ unchanged feed costs a `304` and nothing more.
 
 **A failed refresh never empties a feed.** If the source returns an error, times out, or starts
 serving something unparseable, the previous snapshot keeps serving and the error is shown on the
-feed page. Losing protection silently would be worse than a visible failure.
+feed page. Losing protection silently would be worse than a visible failure. It is tried again five
+minutes later, or at the next refresh when that comes sooner.
+
+Changing the `url` of a feed has the new one read at once, in full. The content of the previous one
+keeps serving until then.
 
 The status panel on each feed reports what actually happened:
 
@@ -97,9 +101,14 @@ One generation is kept. If a refresh succeeds but brings bad content — a provi
 truncated list, a format change that silently drops entries — the status panel offers **Roll back**,
 which restores the previous snapshot.
 
-Only a clean replacement of clean content creates a rollback point, so a failed refresh or a `304`
-never burns the good generation. Rollback is per node and in memory: it survives a refresh, not a
-restart.
+What was rolled back from stays out until the feed serves something else. The feed is still asked on
+its schedule, and the next list that covers other addresses comes in as usual. To take back the one
+you rolled back from, press **Refresh now** on that feed: refreshing a feed by name takes whatever it
+serves. Pointing the feed at another `url` does too.
+
+Only a clean replacement of clean content creates a rollback point, so a failed refresh, a `304` or
+the same list served again never burns the good generation. Rollback is per node and in memory: it
+survives a refresh, not a restart.
 
 ## Testing a feed
 
