@@ -21,6 +21,10 @@ No third-party service. No external script. No personal data. No consent banner.
 it deployable in European enterprise and public-sector contexts where a CAPTCHA vendor is a
 procurement conversation rather than a config change.
 
+The page carries its own SHA-256, so it works on a route served without TLS too. It computes in a
+web worker made from a `blob:` url: if something adds a content security policy to the page, it has to
+allow that worker (`worker-src blob:`). The page tells the visitor when the check could not run.
+
 | Field | Default | What it does |
 |---|---|---|
 | `difficulty_floor` | `18` | Leading zero bits demanded at score 0 |

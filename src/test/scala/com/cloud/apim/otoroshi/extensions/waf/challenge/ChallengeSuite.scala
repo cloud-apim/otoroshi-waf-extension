@@ -169,6 +169,23 @@ class ChallengeServiceSuite extends munit.FunSuite {
   }
 }
 
+/** The script of the page needs a browser: this holds what can be told of it by reading it. */
+class InterstitialSuite extends munit.FunSuite {
+
+  private def pageOf(kind: String): String =
+    Interstitial.render(ChallengeProvider(id = "p", name = "p", kind = kind), IssuedChallenge("c", Json.obj("kind" -> kind, "challenge" -> "c", "difficulty" -> 8)))
+
+  test("the page does not need what a browser keeps for the pages served with TLS") {
+    assert(!pageOf("pow").contains("crypto."), "crypto.subtle is undefined on a page served without TLS")
+  }
+
+  test("the page says it when its worker fails, or can not be created") {
+    val page = pageOf("pow")
+    assert(page.contains("worker.onerror = "), "an error in the worker is only told to its onerror")
+    assert(page.contains("catch (e) { failed();"), "a content security policy can make the creation throw")
+  }
+}
+
 class ChallengeProviderSuite extends munit.FunSuite {
 
   test("a proof-of-work provider is usable out of the box, a vendor one is not") {
