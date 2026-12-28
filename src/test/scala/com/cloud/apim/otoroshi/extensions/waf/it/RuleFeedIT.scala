@@ -1,5 +1,6 @@
 package com.cloud.apim.otoroshi.extensions.waf.it
 
+import com.cloud.apim.otoroshi.extensions.waf.entities.WafRuleset
 import com.cloud.apim.otoroshi.extensions.waf.feeds.TestSigner
 import org.apache.pekko.util.ByteString
 import otoroshi.next.models.{NgPluginInstance, NgPluginInstanceConfig}
@@ -118,6 +119,176 @@ class RuleFeedIT extends munit.FunSuite {
     } finally {
       Gateway.delete(s"/apis/waf.extensions.cloud-apim.com/v1/rule-feeds/$id")
       server.stop()
+    }
+  }
+
+  /** A second pack, refusing a scanner by its user agent. */
+  private def scannerPack(expectOnScanner: String = "block"): JsObject = Json.obj(
+    "id"    -> "scanner-guard",
+    "name"  -> "Scanner guard",
+    "rules" -> Json.arr("""SecRule REQUEST_HEADERS:User-Agent "@contains sqlmap" "id:9100010,phase:1,deny,status:403""""),
+    "tests" -> Json.arr(Json.obj("name" -> "scanner", "request" -> Json.obj("uri" -> "/", "headers" -> Json.obj("User-Agent" -> "sqlmap")), "expect" -> expectOnScanner))
+  )
+
+  /** Read from the store: a sync of the state that started before an install puts back, for a while, what was there. */
+  private def ruleset(feedId: String, packId: String): Option[WafRuleset] = {
+    val key = s"${Gateway.instance.env.storageRoot}:extensions:${ext.id.cleanup}:wafrulesets:${ext.feeds.managedId(feedId, packId)}"
+    await(Gateway.instance.env.datastores.redis.get(key)).map(bs => WafRuleset.format.reads(Json.parse(bs.utf8String)).get)
+  }
+
+  /** Which packs of a feed have a ruleset, and whether it is on. */
+  private def packs(feedId: String): Map[String, Boolean] =
+    Seq("lfi-guard", "scanner-guard").flatMap(p => ruleset(feedId, p).map(r => p -> r.enabled)).toMap
+
+  /** Writes a ruleset the way an operator does, without waiting for the state to see it. */
+  private def write(ruleset: WafRuleset): Unit = {
+    val res = Gateway.await(Gateway.admin(s"/apis/waf.extensions.cloud-apim.com/v1/waf-rulesets/${ruleset.id}").put(Json.stringify(ruleset.json)))
+    assert(res.status < 300, res.body)
+  }
+
+  test("the rulesets of a feed are in its tenant and teams, those installed before included") {
+    val id     = s"rule-feed_it_${System.nanoTime()}"
+    val server = serve(envelope(bundle("v1", 1000L, lfiPack()), signer))
+    val url    = s"http://127.0.0.1:${server.port}/b"
+    val acme   = Json.obj("_loc" -> Json.obj("tenant" -> "acme", "teams" -> Json.arr("blue")))
+    try {
+      val there = feed(id, url, acme)
+      assertEquals(there.location.tenant.value, "acme")
+      await(ext.feeds.refresh(there))
+      assertEquals(ruleset(id, "lfi-guard").map(_.location), Some(there.location))
+
+      // what a version before this one left: the ruleset in the default tenant, and nothing about it in the state
+      val key   = s"${Gateway.instance.env.storageRoot}:extensions:${ext.id.cleanup}:rulefeeds:state:$id"
+      val redis = Gateway.instance.env.datastores.redis
+      val state = Json.parse(await(redis.get(key)).get.utf8String).as[JsObject]
+      await(redis.set(key, Json.stringify(state - "applied" ++ Json.obj("active" -> ((state \ "active").as[JsObject] - "checked")))))
+      write(ruleset(id, "lfi-guard").get.copy(location = otoroshi.models.EntityLocation.default, rules = Seq("SecRuleEngine On")))
+      await(ext.feeds.refresh(there))
+      assertEquals(ruleset(id, "lfi-guard").map(r => (r.location, r.enabled)), Some((there.location, true)))
+      assertEquals(ruleset(id, "lfi-guard").map(_.rules), Some(Seq("SecRuleEngine On")), "an edit lasts until the next version")
+
+      val moved = feed(id, url, Json.obj("_loc" -> Json.obj("tenant" -> "acme", "teams" -> Json.arr("red"))))
+      await(ext.feeds.refresh(moved))
+      assertEquals(ruleset(id, "lfi-guard").map(_.location), Some(moved.location))
+    } finally {
+      Gateway.delete(s"/apis/waf.extensions.cloud-apim.com/v1/rule-feeds/$id")
+      server.stop()
+    }
+  }
+
+  test("a change of the packs is applied to the version installed") {
+    val id     = s"rule-feed_it_${System.nanoTime()}"
+    val server = serve(envelope(bundle("v1", 1000L, lfiPack(), scannerPack()), signer))
+    val url    = s"http://127.0.0.1:${server.port}/b"
+    try {
+      await(ext.feeds.refresh(feed(id, url, Json.obj("packs" -> Json.arr("lfi-guard")))))
+      assertEquals(packs(id), Map("lfi-guard" -> true))
+
+      val both = await(ext.feeds.refresh(feed(id, url)))
+      assertEquals(packs(id), Map("lfi-guard" -> true, "scanner-guard" -> true))
+      assertEquals((both.active.map(_.version), both.previous, both.lastError), (Some("v1"), None, None), "it is the same version")
+
+      await(ext.feeds.refresh(feed(id, url, Json.obj("packs" -> Json.arr("scanner-guard")))))
+      assertEquals(packs(id), Map("lfi-guard" -> false, "scanner-guard" -> true))
+      assertEquals(ruleset(id, "lfi-guard").flatMap(_.metadata.get("retired_in")), Some("v1"))
+
+      await(ext.feeds.refresh(feed(id, url)))
+      assertEquals(packs(id), Map("lfi-guard" -> true, "scanner-guard" -> true), "a pack asked for again is back")
+
+      // left out, then switched on by hand: another change of the feed does not switch it off again
+      val scanner = Json.obj("packs" -> Json.arr("scanner-guard"))
+      await(ext.feeds.refresh(feed(id, url, scanner)))
+      write(ruleset(id, "lfi-guard").get.copy(enabled = true))
+      await(ext.feeds.refresh(feed(id, url, scanner ++ Json.obj("_loc" -> Json.obj("tenant" -> "default", "teams" -> Json.arr("blue"))))))
+      assertEquals(packs(id), Map("lfi-guard" -> true, "scanner-guard" -> true))
+      await(ext.feeds.refresh(feed(id, url)))
+      assertEquals(ruleset(id, "lfi-guard").flatMap(_.metadata.get("retired_in")), None)
+
+      // the feed does not answer anymore: it is not asked for what is already here
+      server.stop()
+      feed(id, url, Json.obj("packs" -> Json.arr("lfi-guard")))
+      val deadline = System.currentTimeMillis() + 75000L
+      while (packs(id).getOrElse("scanner-guard", false) && System.currentTimeMillis() < deadline) Thread.sleep(500L)
+      assertEquals(packs(id), Map("lfi-guard" -> true, "scanner-guard" -> false))
+    } finally {
+      Gateway.delete(s"/apis/waf.extensions.cloud-apim.com/v1/rule-feeds/$id")
+      server.stop()
+    }
+  }
+
+  test("a change of the packs installs nothing that was not checked, and does not take the rules away for a typo") {
+    val id      = s"rule-feed_it_${System.nanoTime()}"
+    val next    = keys()
+    val v1      = serve(envelope(bundle("v1", 1000L, lfiPack(), scannerPack(expectOnScanner = "pass")), signer))
+    val v2      = serve(envelope(bundle("v2", 2000L, lfiPack(), scannerPack()), signer, next))
+    val v3      = serve(envelope(bundle("v3", 3000L, lfiPack(), scannerPack(expectOnScanner = "pass")), next))
+    val urls    = Seq(v1, v2, v3).map(s => s"http://127.0.0.1:${s.port}/b")
+    val only    = Json.obj("packs" -> Json.arr("lfi-guard"))
+    val rotated = Json.obj("trusted_keys" -> Json.arr(publicKey(next)))
+    try {
+      // the pack left out fails its tests, which nobody ran when the version was installed
+      assertEquals(await(ext.feeds.refresh(feed(id, urls(0), only))).active.map(_.version), Some("v1"))
+      val failing = await(ext.feeds.refresh(feed(id, urls(0))))
+      assert(failing.lastError.exists(_.contains("refused: pack 'scanner-guard'")), s"${failing.lastError}")
+      assertEquals(packs(id), Map("lfi-guard" -> true))
+
+      // the same by going back to a version whose pack was left out
+      await(ext.feeds.refresh(feed(id, urls(1), only)))
+      val back = await(ext.feeds.rollback(feed(id, urls(1))))
+      assert(back.left.exists(_.contains("refused: pack 'scanner-guard'")), s"$back")
+      assertEquals(ruleset(id, "lfi-guard").flatMap(_.metadata.get("feed_version")), Some("v2"))
+      assertEquals(packs(id), Map("lfi-guard" -> true))
+
+      // a pack of a version signed by a key that is not trusted anymore
+      val untrusted = await(ext.feeds.refresh(feed(id, urls(1), rotated)))
+      assert(untrusted.lastError.exists(_.contains("still trusted")), s"${untrusted.lastError}")
+      assertEquals(packs(id), Map("lfi-guard" -> true))
+
+      // a pack asked for while a version waits
+      val waiting = await(ext.feeds.refresh(feed(id, urls(2), only ++ rotated ++ Json.obj("promotion_delay_seconds" -> 3600))))
+      assertEquals(waiting.pending.map(_.version), Some("v3"))
+      val promoted = await(ext.feeds.promote(feed(id, urls(2), rotated ++ Json.obj("promotion_delay_seconds" -> 3600))))
+      assert(promoted.left.exists(_.contains("refused: pack 'scanner-guard'")), s"$promoted")
+      assertEquals(ruleset(id, "lfi-guard").flatMap(_.metadata.get("feed_version")), Some("v2"))
+      assertEquals(packs(id), Map("lfi-guard" -> true))
+
+      // no pack of the version has that name
+      val typo = await(ext.feeds.refresh(feed(id, urls(1), Json.obj("packs" -> Json.arr("lfi-gaurd")))))
+      assert(typo.lastError.exists(_.contains("lfi-gaurd")), s"${typo.lastError}")
+      assertEquals(packs(id), Map("lfi-guard" -> true))
+      val fixed = await(ext.feeds.refresh(feed(id, urls(1), Json.obj("packs" -> Json.arr("scanner-guard")))))
+      assertEquals((fixed.lastError, packs(id)), (None, Map("lfi-guard" -> false, "scanner-guard" -> true)))
+    } finally {
+      Gateway.delete(s"/apis/waf.extensions.cloud-apim.com/v1/rule-feeds/$id")
+      Seq(v1, v2, v3).foreach(_.stop())
+    }
+  }
+
+  test("a ruleset switched off by hand stays off, one its feed switched off comes back with its pack") {
+    val id      = s"rule-feed_it_${System.nanoTime()}"
+    val servers = Seq(
+      bundle("v1", 1000L, lfiPack(), scannerPack()),
+      bundle("v2", 2000L, lfiPack(Seq("""SecRule ARGS "@contains /etc/shadow" "id:9100002,phase:2,deny,status:403""""))),
+      bundle("v3", 3000L, lfiPack(), scannerPack())
+    ).map(b => serve(envelope(b, signer)))
+    def install(version: Int) = await(ext.feeds.refresh(feed(id, s"http://127.0.0.1:${servers(version - 1).port}/b")))
+    try {
+      install(1)
+      write(ruleset(id, "lfi-guard").get.copy(enabled = false))
+      install(2)
+      assertEquals(packs(id), Map("lfi-guard" -> false, "scanner-guard" -> false))
+      assertEquals(ruleset(id, "lfi-guard").map(r => (r.metadata.get("feed_version"), r.rules.size)), Some((Some("v2"), 2)), "off, and up to date")
+      install(3)
+      assertEquals(packs(id), Map("lfi-guard" -> false, "scanner-guard" -> true))
+      await(ext.feeds.rollback(ext.states.ruleFeed(id).get))
+      assertEquals(packs(id), Map("lfi-guard" -> false, "scanner-guard" -> false))
+
+      write(ruleset(id, "lfi-guard").get.copy(enabled = true))
+      await(ext.feeds.rollback(ext.states.ruleFeed(id).get))
+      assertEquals(packs(id), Map("lfi-guard" -> true, "scanner-guard" -> true), "switched on again by hand, it stays on")
+    } finally {
+      Gateway.delete(s"/apis/waf.extensions.cloud-apim.com/v1/rule-feeds/$id")
+      servers.foreach(_.stop())
     }
   }
 }

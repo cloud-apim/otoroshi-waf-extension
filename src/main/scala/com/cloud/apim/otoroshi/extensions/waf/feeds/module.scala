@@ -20,8 +20,16 @@ import scala.concurrent.duration.*
 import scala.concurrent.{ExecutionContext, Future}
 import scala.util.Try
 
-/** One version of a feed, as it was fetched and checked. */
-final case class FeedVersion(version: String, publishedAt: Long, fetchedAt: Long, signedBy: Option[String], raw: String, since: Long = 0L) {
+/** One version of a feed, as it was fetched, and the packs of it that were checked. */
+final case class FeedVersion(
+    version: String,
+    publishedAt: Long,
+    fetchedAt: Long,
+    signedBy: Option[String],
+    raw: String,
+    since: Long = 0L,
+    checked: Seq[String] = Seq.empty
+) {
 
   lazy val bundle: Option[RuleBundle] = RuleBundles.parse(raw).toOption
 
@@ -31,6 +39,7 @@ final case class FeedVersion(version: String, publishedAt: Long, fetchedAt: Long
     "fetched_at"   -> fetchedAt,
     "signed_by"    -> signedBy,
     "since"        -> since,
+    "checked"      -> checked,
     "raw"          -> raw
   )
 
@@ -53,7 +62,8 @@ object FeedVersion {
       fetchedAt = (json \ "fetched_at").asOpt[Long].getOrElse(0L),
       signedBy = (json \ "signed_by").asOpt[String],
       raw = (json \ "raw").as[String],
-      since = (json \ "since").asOpt[Long].getOrElse(0L)
+      since = (json \ "since").asOpt[Long].getOrElse(0L),
+      checked = (json \ "checked").asOpt[Seq[String]].getOrElse(Seq.empty)
     )
   }.toOption
 }
@@ -68,6 +78,8 @@ final case class FeedState(
     pending: Option[FeedVersion] = None,
     // a version an operator rolled back from is not promoted again on its own
     rejected: Option[String] = None,
+    // the settings of the feed its rulesets were last made with, see `RuleFeedModule.settings`
+    applied: Option[JsObject] = None,
     lastCheckAt: Long = 0L,
     lastError: Option[String] = None,
     lastChecks: Seq[PackCheck] = Seq.empty
@@ -77,6 +89,7 @@ final case class FeedState(
     "previous"      -> previous.map(_.json),
     "pending"       -> pending.map(_.json),
     "rejected"      -> rejected,
+    "applied"       -> applied,
     "last_check_at" -> lastCheckAt,
     "last_error"    -> lastError,
     "last_checks"   -> JsArray(lastChecks.map(_.json))
@@ -99,6 +112,7 @@ object FeedState {
     previous = (json \ "previous").asOpt[JsObject].flatMap(FeedVersion.read),
     pending = (json \ "pending").asOpt[JsObject].flatMap(FeedVersion.read),
     rejected = (json \ "rejected").asOpt[String],
+    applied = (json \ "applied").asOpt[JsObject],
     lastCheckAt = (json \ "last_check_at").asOpt[Long].getOrElse(0L),
     lastError = (json \ "last_error").asOpt[String],
     lastChecks = (json \ "last_checks").asOpt[Seq[JsObject]].getOrElse(Seq.empty).map { c =>
@@ -122,6 +136,9 @@ object FeedState {
  * delay, and each of its packs becomes a managed WAF ruleset. A rollback reinstalls the previous
  * version and refuses the one rolled back from until a newer one comes.
  *
+ * What the operator chooses does not wait for a version: the packs to install and where the feed is
+ * are applied to the installed one, and a ruleset switched off by hand stays off.
+ *
  * Only the leader, or every node of a cluster without one, fetches and installs: workers get the
  * rulesets the way they get every entity.
  */
@@ -139,6 +156,8 @@ final class RuleFeedModule(
   private val logger   = Logger("cloud-apim-waf-rule-feeds")
   private val ticker   = new AtomicReference[Option[Cancellable]](None)
   private val inFlight = new TrieMap[String, Boolean]()
+  // the change of settings that was refused for an installed version, not to check it again at every tick
+  private val refused  = new TrieMap[String, (String, RuleFeed)]()
   private val basePath = "/extensions/cloud-apim/extensions/waf/feeds"
 
   def start(): Unit =
@@ -163,6 +182,7 @@ final class RuleFeedModule(
           .flatMap { s =>
             if (s.pending.exists(p => p.since + feed.promotionDelaySeconds * 1000L <= now)) promote(feed).map(_ => ())
             else if (s.lastCheckAt + feed.refreshIntervalSeconds * 1000L <= now) refresh(feed).map(_ => ())
+            else if (s.active.exists(a => changed(feed, s) && !refused.get(feed.id).contains((a.version, feed)))) settle(feed, s).map(_ => ())
             else Future.successful(())
           }
           .recover { case e => logger.error(s"rule feed '${feed.name}' could not be refreshed", e) }
@@ -190,10 +210,7 @@ final class RuleFeedModule(
   /** Fetches the feed, checks what it serves, and stages it when it is new and sound. */
   def refresh(feed: RuleFeed): Future[FeedState] = state(feed.id).flatMap { current =>
     val now = System.currentTimeMillis()
-    def failed(error: String, checks: Seq[PackCheck] = Seq.empty) = {
-      logger.warn(s"rule feed '${feed.name}': $error")
-      save(feed.id, current.copy(lastCheckAt = now, lastError = Some(error), lastChecks = checks))
-    }
+    def failed(error: String, checks: Seq[PackCheck] = Seq.empty) = refuse(feed, current.copy(lastCheckAt = now), error, checks)
     fetch(feed).flatMap {
       case Left(error)   => failed(error)
       case Right(served) =>
@@ -203,16 +220,14 @@ final class RuleFeedModule(
             val bundle  = verified.bundle
             val known   = current.active.exists(_.version == bundle.version) || current.pending.exists(_.version == bundle.version)
             val older   = current.active.exists(_.publishedAt > bundle.publishedAt)
-            if (known) save(feed.id, current.copy(lastCheckAt = now, lastError = None))
+            if (known) settle(feed, current.copy(lastCheckAt = now, lastError = None))
             else if (current.rejected.contains(bundle.version)) failed(s"version ${bundle.version} was rolled back from, waiting for a newer one")
             else if (older) failed(s"version ${bundle.version} is older than the installed ${current.active.get.version}, a feed never goes back on its own")
             else {
               val checks = check(feed, bundle)
-              if (checks.exists(!_.ok)) {
-                val first = checks.find(!_.ok).get
-                failed(s"version ${bundle.version} refused: pack '${first.id}' ${first.errors.head}", checks)
-              } else {
-                val staged = FeedVersion(bundle.version, bundle.publishedAt, now, verified.signedBy, verified.raw, since = now)
+              if (checks.exists(!_.ok)) failed(unfit(bundle.version, checks), checks)
+              else {
+                val staged = FeedVersion(bundle.version, bundle.publishedAt, now, verified.signedBy, verified.raw, since = now, checked = checks.map(_.id))
                 logger.info(s"rule feed '${feed.name}': version ${bundle.version} checked, ${checks.map(_.tests).sum} pack tests passed")
                 save(feed.id, current.copy(pending = Some(staged), lastCheckAt = now, lastError = None, lastChecks = checks)).flatMap { s =>
                   if (feed.promotionDelaySeconds <= 0L) promote(feed).map(_.getOrElse(s)) else Future.successful(s)
@@ -223,14 +238,61 @@ final class RuleFeedModule(
     }
   }
 
+  private def unfit(version: String, checks: Seq[PackCheck]): String =
+    checks.find(!_.ok).map(c => s"version $version refused: pack '${c.id}' ${c.errors.head}").getOrElse("")
+
+  private def refuse(feed: RuleFeed, state: FeedState, error: String, checks: Seq[PackCheck]): Future[FeedState] = {
+    logger.warn(s"rule feed '${feed.name}': $error")
+    save(feed.id, state.copy(lastError = Some(error), lastChecks = checks))
+  }
+
+  /** What the rulesets of a feed follow without waiting for its next version: its packs, and where it is. */
+  private def settings(feed: RuleFeed): JsObject = feed.location.jsonWithKey ++ Json.obj("packs" -> feed.packs.distinct.sorted)
+
+  private def changed(feed: RuleFeed, state: FeedState): Boolean = state.active.isDefined && !state.applied.contains(settings(feed))
+
+  /** Applies the settings the feed has now to the installed version, all of them or none, and saves its state. */
+  private def settle(feed: RuleFeed, current: FeedState): Future[FeedState] = current.active match {
+    case Some(active) if changed(feed, current) =>
+      val carried = active.bundle.toSeq.flatMap(_.packs.map(_.id))
+      val unknown = feed.packs.filterNot(carried.contains)
+      val note    = s"version ${active.version} carries no pack ${unknown.mkString("'", "', '", "'")}"
+      // no name it knows: more likely a typo than a wish to switch every ruleset off
+      val typo    =
+        if (carried.isEmpty || carried.exists(feed.installs)) false.vfuture
+        else datastores.wafRulesetDatastore.findAll(force = true).map(_.exists(r => managedBy(feed, r) && r.enabled))
+      typo.flatMap {
+        case true  => Left((s"$note, its rulesets are left as they are", Seq.empty)).vfuture
+        case false => install(feed, active)
+      }.flatMap {
+        case Right(installed)      =>
+          val error = if (refused.remove(feed.id).isDefined) None else current.lastError
+          save(feed.id, current.copy(active = Some(installed), applied = Some(settings(feed)), lastError = Option.when(unknown.nonEmpty)(note).orElse(error)))
+        case Left((error, checks)) =>
+          refused.put(feed.id, (active.version, feed))
+          refuse(feed, current, error, checks)
+      }
+    case _                                      => save(feed.id, current)
+  }
+
   /** Installs the pending version now, whatever is left of its delay. */
   def promote(feed: RuleFeed): Future[Either[String, FeedState]] = state(feed.id).flatMap { current =>
     current.pending match {
       case None          => Future.successful(Left("nothing is waiting to be installed"))
       case Some(pending) =>
-        install(feed, pending).flatMap { _ =>
-          save(feed.id, current.copy(active = Some(pending.copy(since = System.currentTimeMillis())), previous = current.active, pending = None))
-            .map(Right(_))
+        install(feed, pending).flatMap {
+          case Right(installed)      =>
+            save(
+              feed.id,
+              current.copy(
+                active = Some(installed.copy(since = System.currentTimeMillis())),
+                previous = current.active,
+                pending = None,
+                applied = Some(settings(feed))
+              )
+            ).map(Right(_))
+          // it no longer waits: the next refresh takes it from the start, with the packs asked for now
+          case Left((error, checks)) => refuse(feed, current.copy(pending = None), error, checks).map(_ => Left(error))
         }
     }
   }
@@ -239,8 +301,19 @@ final class RuleFeedModule(
   def rollback(feed: RuleFeed): Future[Either[String, FeedState]] = state(feed.id).flatMap { current =>
     (current.active, current.previous) match {
       case (Some(active), Some(previous)) =>
-        install(feed, previous).flatMap { _ =>
-          save(feed.id, current.copy(active = Some(previous), previous = Some(active), pending = None, rejected = Some(active.version))).map(Right(_))
+        install(feed, previous).flatMap {
+          case Right(installed) =>
+            save(
+              feed.id,
+              current.copy(
+                active = Some(installed),
+                previous = Some(active),
+                pending = None,
+                rejected = Some(active.version),
+                applied = Some(settings(feed))
+              )
+            ).map(Right(_))
+          case Left((error, _)) => Future.successful(Left(error))
         }
       case _                              => Future.successful(Left("there is no previous version to go back to"))
     }
@@ -250,37 +323,84 @@ final class RuleFeedModule(
   def managedId(feedId: String, packId: String): String =
     s"rule-feed_${feedId.stripPrefix("rule-feed_").replaceAll("[^A-Za-z0-9_-]", "_")}_$packId"
 
-  private def install(feed: RuleFeed, version: FeedVersion): Future[Unit] = version.bundle match {
-    case None         => Future.failed(new IllegalStateException(s"version ${version.version} no longer parses"))
+  private def owner(feed: RuleFeed): String = s"rule-feed:${feed.id}"
+
+  private def managedBy(feed: RuleFeed, ruleset: WafRuleset): Boolean = ruleset.metadata.get("managed_by").contains(owner(feed))
+
+  /** Switched off by its feed, not by hand. */
+  private def retired(ruleset: WafRuleset): Boolean = !ruleset.enabled && ruleset.metadata.contains("retired_in")
+
+  /**
+   * Why packs that were left out when their version was checked cannot be installed, if they cannot.
+   *
+   * They go through what a new version does: signed by a key trusted now, compiled, and tested.
+   */
+  private def vet(feed: RuleFeed, version: FeedVersion, packs: Seq[RulePack]): Option[(String, Seq[PackCheck])] = {
+    def trusted = feed.allowUnsigned || version.signedBy.exists(feed.trustedKeys.flatMap(RuleBundles.publicKey).map(RuleBundles.fingerprint).contains)
+    if (packs.isEmpty) None
+    else if (!trusted) Some((s"version ${version.version} is not signed by a key that is still trusted, pack '${packs.head.id}' is not installed", Seq.empty))
+    else {
+      val checks = RuleBundles.check(packs, engine)
+      Option.when(checks.exists(!_.ok))((unfit(version.version, checks), checks))
+    }
+  }
+
+  /**
+   * Makes the rulesets of a version, for the packs the feed asks for, or none of them and says why.
+   *
+   * What this version already made is kept as it is: an edit lasts until the next one.
+   */
+  private def install(feed: RuleFeed, version: FeedVersion): Future[Either[(String, Seq[PackCheck]), FeedVersion]] = version.bundle match {
+    case None         => Left((s"version ${version.version} no longer parses", Seq.empty)).vfuture
     case Some(bundle) =>
-      val owner     = s"rule-feed:${feed.id}"
-      val installed = bundle.packs.filter(p => feed.installs(p.id)).map { pack =>
-        WafRuleset(
-          id = managedId(feed.id, pack.id),
-          name = pack.name,
-          description = pack.description,
-          tags = Seq("managed", pack.kind),
-          metadata = Map(
-            "managed_by"   -> owner,
-            "feed"         -> feed.name,
-            "feed_version" -> version.version,
-            "pack_id"      -> pack.id,
-            "pack_kind"    -> pack.kind
-          ) ++ Option.when(pack.references.nonEmpty)("references" -> pack.references.mkString(" ")),
-          enabled = true,
-          rules = pack.rules
-        )
-      }
-      // a pack the new version no longer carries is disabled, not deleted: a config still naming it
-      // says so, rather than silently protecting less
-      val retired   = states
-        .allRulesets()
-        .filter(r => r.metadata.get("managed_by").contains(owner) && !installed.exists(_.id == r.id) && r.enabled)
-        .map(r => r.copy(enabled = false, metadata = r.metadata + ("retired_in" -> version.version)))
-      val all       = installed ++ retired
-      Future.sequence(all.map(r => datastores.wafRulesetDatastore.set(r))).map { _ =>
-        states.updateRulesets(states.allRulesets().filterNot(r => all.exists(_.id == r.id)) ++ all)
-        logger.info(s"rule feed '${feed.name}': version ${version.version} installed, ${installed.size} packs")
+      // from the store: the state may not know yet what an operator just switched off
+      datastores.wafRulesetDatastore.findAll(force = true).flatMap { stored =>
+        val wanted  = bundle.packs.filter(p => feed.installs(p.id))
+        val fresh   = wanted.filterNot { p =>
+          stored.exists(r => r.id == managedId(feed.id, p.id) && r.metadata.get("feed_version").contains(version.version) && !r.metadata.contains("retired_in"))
+        }
+        vet(feed, version, fresh.filterNot(p => version.checked.contains(p.id))) match {
+          case Some(refusal) => Left(refusal).vfuture
+          case None          =>
+            val made    = fresh.map { pack =>
+              val id = managedId(feed.id, pack.id)
+              WafRuleset(
+                location = feed.location,
+                id = id,
+                name = pack.name,
+                description = pack.description,
+                tags = Seq("managed", pack.kind),
+                metadata = Map(
+                  "managed_by"   -> owner(feed),
+                  "feed"         -> feed.name,
+                  "feed_version" -> version.version,
+                  "pack_id"      -> pack.id,
+                  "pack_kind"    -> pack.kind
+                ) ++ Option.when(pack.references.nonEmpty)("references" -> pack.references.mkString(" ")),
+                enabled = stored.find(_.id == id).forall(r => r.enabled || retired(r)),
+                rules = pack.rules
+              )
+            }
+            val others  = stored.filter(r => managedBy(feed, r) && !made.exists(_.id == r.id))
+            // a pack that is no longer carried, or no longer asked for, is disabled, not deleted: a
+            // config still naming it says so, rather than silently protecting less. Once per version: one
+            // switched on again by hand since is an edit like another
+            val dropped = others.filter { r =>
+              r.enabled && !wanted.exists(p => managedId(feed.id, p.id) == r.id) && !r.metadata.get("retired_in").contains(version.version)
+            }
+            val moved   = others.map { r =>
+              val here = r.copy(location = feed.location)
+              if (dropped.contains(r)) here.copy(enabled = false, metadata = r.metadata + ("retired_in" -> version.version)) else here
+            }
+            val all     = made ++ moved.filterNot(others.contains)
+            Future.sequence(all.map(r => datastores.wafRulesetDatastore.set(r))).map { _ =>
+              states.updateRulesets(states.allRulesets().filterNot(r => all.exists(_.id == r.id)) ++ all)
+              logger.info(s"rule feed '${feed.name}': version ${version.version} installed, ${wanted.size} packs")
+              if (dropped.nonEmpty)
+                logger.warn(s"rule feed '${feed.name}': rulesets switched off, the WAF configs that list them run without their rules: ${dropped.map(_.name).mkString(", ")}")
+              Right(version.copy(checked = (version.checked ++ wanted.map(_.id)).distinct))
+            }
+        }
       }
   }
 
