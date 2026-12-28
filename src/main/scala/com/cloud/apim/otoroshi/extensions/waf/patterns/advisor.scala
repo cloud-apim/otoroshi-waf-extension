@@ -238,6 +238,8 @@ final class PatternAdvisors(env: Env) extends PatternAdvising {
       env.Ws
         .url(advisor.url)
         .withRequestTimeout(advisor.timeout)
+        // what is asked describes the traffic: it goes to the advisor that was chosen, and nowhere else
+        .withFollowRedirects(false)
         .withHttpHeaders((Seq("Content-Type" -> "application/json") ++ Option.when(advisor.token.nonEmpty)("Authorization" -> s"Bearer ${advisor.token}"))*)
         .post(payload: JsValue)
         .map { res =>

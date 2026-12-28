@@ -347,9 +347,10 @@ See [a second opinion](../fabric/patterns.mdx#a-second-opinion).
 | Field | Type | Default |
 |---|---|---|
 | `enabled` | boolean | `true` |
-| `url` | string | `""` — `https://`, or `file:` |
+| `url` | string | `""` — `https://`, or `file:` for a file of the directory `rule-feeds.file-dir` names |
 | `headers` | object | `{}` |
 | `trusted_keys` | string[] | `[]` — Ed25519 public keys, PEM or base64 |
+| `bundle_feed` | string | `""` — the `feed` its bundles must name; empty: the one the installed version names |
 | `allow_unsigned` | boolean | `false` |
 | `packs` | string[] | `[]` — every pack of the feed |
 | `refresh_interval_seconds` | number | `3600`, at least `60` |

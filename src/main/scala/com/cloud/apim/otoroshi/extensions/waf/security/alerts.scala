@@ -200,6 +200,8 @@ final class WsAlertSender(env: Env) extends AlertSender {
     env.Ws
       .url(url)
       .withRequestTimeout(timeout)
+      // an alert, and the headers of its channel, are for the url of the channel only
+      .withFollowRedirects(false)
       .withHttpHeaders((headers + ("Content-Type" -> "application/json")).toSeq*)
       .post(body)
       .map(res => AlertDelivery(res.status, res.body))

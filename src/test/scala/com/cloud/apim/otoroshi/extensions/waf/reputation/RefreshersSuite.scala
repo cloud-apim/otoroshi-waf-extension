@@ -8,6 +8,7 @@ import java.util.concurrent.CopyOnWriteArrayList
 import scala.concurrent.duration.*
 import scala.concurrent.{Await, ExecutionContext, Future, Promise}
 import scala.jdk.CollectionConverters.*
+import scala.util.{Success, Try}
 
 /** Answers what it is told to, and keeps what it was asked. */
 class ScriptedHttp(answer: HttpCall => Future[HttpResult]) extends ReputationHttpClient {
@@ -50,6 +51,62 @@ class PublishedList(withEtag: Boolean, withLastModified: Boolean) {
       ).flatten
       ScriptedHttp.result(200, body, headers*)
     }
+  }
+}
+
+/** What a redirect takes along, and where it may lead. */
+class HttpRedirectsSuite extends munit.FunSuite {
+
+  private given ExecutionContext = ExecutionContext.global
+
+  private val key  = "X-License-Key" -> "s3cret"
+  private val ask  = HttpCall("GET", "https://lists.example.com/bad.txt", Seq(key, "If-None-Match" -> "\"v1\""), None, 5.seconds)
+
+  /** Answers each url with where it leads, and `200` for the last one. */
+  private def follow(call: HttpCall, steps: (String, (Int, String))*): (Try[HttpResult], List[HttpCall]) = {
+    val http = new ScriptedHttp(asked =>
+      Future.successful(steps.toMap.get(asked.url) match {
+        case Some((status, to)) => ScriptedHttp.result(status, "", "Location" -> to)
+        case None               => ScriptedHttp.result(200, "10.0.0.0/24")
+      })
+    )
+    val res  = Try(Await.result(HttpRedirects.follow(call)(http.call)(r => (r.status, r.header("location"))), 10.seconds))
+    (res, http.calls)
+  }
+
+  test("a redirect on the same server keeps the headers, another server only gets the neutral ones") {
+    val (same, there) = follow(ask, ask.url -> (302, "/v2/bad.txt"))
+    assertEquals(same.map(_.status), Success(200))
+    assertEquals(there.map(c => (c.url, c.headers.contains(key))), List((ask.url, true), ("https://lists.example.com/v2/bad.txt", true)))
+
+    Seq("https://cdn.example.net/x", "https://lists.example.com:8443/x", "http://lists.example.com/x", "//other.example.com/x").foreach { to =>
+      val (res, calls) = follow(ask, ask.url -> (302, to))
+      assertEquals(res.map(_.status), Success(200), to)
+      assertEquals(calls.last.headers, Seq("If-None-Match" -> "\"v1\""), to)
+    }
+  }
+
+  test("what was dropped on the way out does not come back with the way back") {
+    val (_, calls) = follow(ask, ask.url -> (302, "https://cdn.example.net/x"), "https://cdn.example.net/x" -> (302, "https://lists.example.com/again"))
+    assertEquals(calls.map(_.headers.contains(key)), List(true, false, false))
+  }
+
+  test("the https side of the same server is the same server") {
+    val (_, calls) = follow(ask.copy(url = "http://lists.example.com/bad.txt"), "http://lists.example.com/bad.txt" -> (301, "https://lists.example.com/bad.txt"))
+    assert(calls.last.headers.contains(key))
+  }
+
+  test("a loop, something that is not http, and a call that follows nothing, stop there") {
+    assert(follow(ask, ask.url -> (302, ask.url))._1.isFailure)
+    assert(follow(ask, ask.url -> (302, "file:///etc/passwd"))._1.isFailure)
+    assert(follow(ask, ask.url -> (302, "http://[not an address"))._1.isFailure)
+    val (res, calls) = follow(ask.copy(followRedirects = false), ask.url -> (302, "/v2/bad.txt"))
+    assertEquals((res.map(_.status), calls.size), (Success(302), 1))
+  }
+
+  test("a body is sent once, to the url it is for") {
+    val (res, calls) = follow(ask.copy(method = "POST", body = Some(play.api.libs.json.Json.obj("password" -> "s3cret"))), ask.url -> (307, "/v2"))
+    assertEquals((res.map(_.status), calls.size), (Success(307), 1))
   }
 }
 

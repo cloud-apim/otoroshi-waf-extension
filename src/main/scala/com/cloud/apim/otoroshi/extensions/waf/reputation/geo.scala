@@ -6,7 +6,7 @@ import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
 import play.api.libs.json.*
 
 import java.io.{BufferedInputStream, InputStream, OutputStream}
-import java.net.{InetAddress, URI}
+import java.net.InetAddress
 import java.nio.file.{Files, Path}
 import java.time.{YearMonth, ZoneOffset}
 import java.util.zip.GZIPInputStream
@@ -332,9 +332,8 @@ class GeoRefresher(
       .flatMap { response =>
         response.header("Location").filter(_ => response.isRedirect) match {
           case Some(location) if hops > 0 =>
-            val next     = URI.create(url).resolve(location).toString
-            val sameHost = Try(URI.create(next).getHost == URI.create(url).getHost).getOrElse(false)
-            fetch(next, if (sameHost) auth else Seq.empty, conditional, db, target, hops - 1)
+            val next = HttpRedirects.target(url, location)
+            fetch(next, if (HttpRedirects.sameServer(url, next)) auth else Seq.empty, conditional, db, target, hops - 1)
           case Some(_)                    => Future.failed(new IllegalStateException("too many redirects"))
           case None                       => Future.successful(response)
         }

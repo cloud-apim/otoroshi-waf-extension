@@ -50,7 +50,8 @@ class CrowdSecClient(http: ReputationHttpClient, registry: ReputationRegistry, l
             method = "GET",
             url = s"${bouncer.baseUrl}/v1/decisions/stream?startup=$startup",
             headers = Seq("X-Api-Key" -> bouncer.apiKey, "Accept" -> "application/json"),
-            timeout = bouncer.timeout
+            timeout = bouncer.timeout,
+            followRedirects = false
           )
         )
         .map { response =>
@@ -178,7 +179,8 @@ class CrowdSecClient(http: ReputationHttpClient, registry: ReputationRegistry, l
                 url = s"${bouncer.baseUrl}/v1/alerts",
                 headers = Seq("Authorization" -> s"Bearer $token", "Content-Type" -> "application/json"),
                 body = Some(JsArray(alerts)),
-                timeout = bouncer.timeout
+                timeout = bouncer.timeout,
+                followRedirects = false
               )
             )
             .map { response =>
@@ -213,7 +215,8 @@ class CrowdSecClient(http: ReputationHttpClient, registry: ReputationRegistry, l
               url = s"${bouncer.baseUrl}/v1/watchers/login",
               headers = Seq("Content-Type" -> "application/json"),
               body = Some(Json.obj("machine_id" -> bouncer.pushMachineId, "password" -> bouncer.pushPassword)),
-              timeout = bouncer.timeout
+              timeout = bouncer.timeout,
+              followRedirects = false
             )
           )
           .map { response =>

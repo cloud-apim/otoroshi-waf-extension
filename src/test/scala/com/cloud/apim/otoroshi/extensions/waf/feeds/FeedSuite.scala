@@ -6,6 +6,7 @@ import com.cloud.apim.seclang.scaladsl.coreruleset.EmbeddedCRSPreset
 import play.api.libs.json.*
 
 import java.nio.charset.StandardCharsets
+import java.nio.file.Files
 import java.security.{KeyPair, KeyPairGenerator, Signature}
 import java.util.Base64
 
@@ -90,6 +91,33 @@ class FeedSuite extends munit.FunSuite {
   test("an unsigned bundle opens only where unsigned is allowed") {
     assert(RuleBundles.open(Json.stringify(b1), Seq(publicKey(signer)), allowUnsigned = false).left.exists(_.contains("unsigned")))
     assertEquals(RuleBundles.open(Json.stringify(b1), Seq.empty, allowUnsigned = true).map(_.signedBy), Right(None))
+  }
+
+  test("a file: feed reads the files of the directory it is given, and says the same of all the others") {
+    val outside = Files.createTempDirectory("feeds-outside")
+    val dir     = Files.createTempDirectory("feeds")
+    val within  = Files.writeString(dir.resolve("bundle.json"), "{}")
+    val secret  = Files.writeString(outside.resolve("secret.json"), "{}")
+    val heavy   = Files.write(dir.resolve("heavy.json"), new Array[Byte](1001))
+    val link    = Files.createSymbolicLink(dir.resolve("link.json"), secret)
+    val alias   = Files.createSymbolicLink(dir.resolve("alias.json"), within)
+    val files   = new BundleFiles(Some(dir), 1000L, play.api.Logger("feeds-test"))
+    assertEquals(files.read(within.toUri.toString), Right("{}"))
+    assertEquals(files.read(alias.toUri.toString), Right("{}"), "a link to another file of the directory")
+    val refused = Seq(
+      secret.toUri.toString,
+      link.toUri.toString,
+      heavy.toUri.toString,
+      dir.toUri.toString,
+      dir.resolve("nothing.json").toUri.toString,
+      s"file://$dir/../${outside.getFileName}/secret.json",
+      "file:///dev/zero",
+      "file:bundle.json",
+      "file:// not an url"
+    ).map(files.read)
+    assert(refused.forall(_.isLeft), refused)
+    assertEquals(refused.distinct.size, 1, "nothing tells a file that is there from one that is not")
+    assert(new BundleFiles(None, 1000L, play.api.Logger("feeds-test")).read(within.toUri.toString).left.exists(_.contains("rule-feeds.file-dir")))
   }
 
   test("a bundle without a version, without packs, or with a bad or repeated pack id is unfit") {

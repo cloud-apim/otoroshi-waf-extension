@@ -289,7 +289,8 @@ export function Toggle({ value, onChange, disabled, title }) {
 }
 
 export function TextInput({ value, onChange, className = '', ...props }) {
-  return <input className={`input ${className}`} value={value ?? ''} onChange={(e) => onChange(e.target.value)} {...props} />;
+  // off: a text next to a secret looks like a sign-in form to a browser that knows one for this site
+  return <input autoComplete="off" className={`input ${className}`} value={value ?? ''} onChange={(e) => onChange(e.target.value)} {...props} />;
 }
 
 export function NumberInput({ value, onChange, className = '', allowEmpty = true, ...props }) {

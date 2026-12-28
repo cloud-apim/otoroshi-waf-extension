@@ -45,7 +45,7 @@ class FeedRefresher(http: ReputationHttpClient, registry: ReputationRegistry, lo
                 case Some(prev) => prev.copy(fetchedAt = System.currentTimeMillis(), notModified = true, error = None)
                 case None       => FeedSnapshot.failed(feed, "got 304 without a cached snapshot", None)
               }
-            case status if status >= 400 =>
+            case status if status >= 300 =>
               FeedSnapshot.failed(feed, s"feed responded with $status: ${response.body.take(200)}", previous)
             case _                       =>
               FeedParser.parse(feed.format, feed.options, response.body) match {

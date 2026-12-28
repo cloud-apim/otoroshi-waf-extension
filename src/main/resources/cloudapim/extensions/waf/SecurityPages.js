@@ -1336,7 +1336,7 @@ class ChallengeProvidersPage extends Component {
     challenge_ttl_seconds: { type: 'number', props: { label: 'Puzzle lifetime', suffix: 'seconds' } },
     clearance_ttl_seconds: { type: 'number', props: { label: 'Clearance lifetime', suffix: 'seconds' } },
     cookie_name: { type: 'string', props: { label: 'Cookie name' } },
-    secret: { type: 'password', props: { label: 'Signing secret', help: 'Defaults to the Otoroshi secret. Use a vault reference.' } },
+    secret: { type: SuiteSecretInput, props: { label: 'Signing secret', help: 'Defaults to the Otoroshi secret. Use a vault reference.' } },
     bind_ip: { type: 'bool', props: { label: 'Bind clearance to the address' } },
     bind_ua: { type: 'bool', props: { label: 'Bind clearance to the user agent' } },
     widget_script_url: { type: 'string', props: { label: 'Widget script url' } },
@@ -1345,7 +1345,7 @@ class ChallengeProvidersPage extends Component {
     verify_url: { type: 'string', props: { label: 'Siteverify url' } },
     verify_param: { type: 'string', props: { label: 'Siteverify parameter', help: 'The one the answer is sent in: response for most vendors, solution for Friendly Captcha' } },
     site_key: { type: 'string', props: { label: 'Site key' } },
-    secret_key: { type: 'password', props: { label: 'Secret key' } },
+    secret_key: { type: SuiteSecretInput, props: { label: 'Secret key' } },
     title: { type: 'string', props: { label: 'Page title' } },
     message: { type: 'string', props: { label: 'Page message' } },
   };
@@ -1802,7 +1802,7 @@ class ThreatAdvisorsPage extends Component {
     },
     ref: { type: 'string', props: { label: 'Entity id', help: 'The id of the decision model or of the provider, for the two kinds of the LLM extension' } },
     url: { type: 'string', props: { label: 'Url', help: 'The whole url, for the two others: /v1/systemone or /v1/chat/completions' } },
-    token: { type: 'string', props: { label: 'Token', type: 'password', help: 'Sent as a bearer token to the url. A vault reference works too' } },
+    token: { type: SuiteSecretInput, props: { label: 'Token', help: 'Sent as a bearer token to the url. A vault reference works too' } },
     model: { type: 'string', props: { label: 'Model', help: 'Empty for the one its entity or endpoint serves by default' } },
     context: { type: 'text', props: { label: 'What you know', help: 'What the traffic does not say: what the API is for, who calls it in bulk, when a campaign runs' } },
     threshold: { type: 'number', props: { label: 'Attack from', help: 'The probability, from 0 to 1, from which its answer confirms the attack' } },
@@ -1985,9 +1985,10 @@ class RuleFeedsPage extends Component {
     metadata: { type: 'object', props: { label: 'Metadata' } },
     tags: { type: 'array', props: { label: 'Tags' } },
     enabled: { type: 'bool', props: { label: 'Enabled' } },
-    url: { type: 'string', props: { label: 'Url', help: 'https://, or file: for a feed copied onto the machine' } },
+    url: { type: 'string', props: { label: 'Url', help: 'https://, or file: for a feed copied into the directory rule-feeds.file-dir names in the configuration' } },
     headers: { type: 'object', props: { label: 'Headers', help: 'What a private feed asks for, a licence key for instance' } },
     trusted_keys: { type: 'array', props: { label: 'Trusted keys', help: 'Ed25519 public keys, PEM or base64. A bundle must be signed by one of them' } },
+    bundle_feed: { type: 'string', props: { label: 'Bundles of', help: 'The feed its bundles must name, when a key signs those of several. Empty: the one the installed version names' } },
     allow_unsigned: { type: 'bool', props: { label: 'Allow unsigned bundles', help: 'Only for a feed you host yourself, on a network you trust' } },
     packs: { type: 'array', props: { label: 'Packs', help: 'The pack ids to install. Empty means every pack of the feed. A change applies to the installed version, without waiting for the next one' } },
     refresh_interval_seconds: { type: 'number', props: { label: 'Refresh every', suffix: 'seconds' } },
@@ -2003,7 +2004,7 @@ class RuleFeedsPage extends Component {
   ];
   formFlow = [
     '_loc', 'id', 'name', 'description', '>>>Metadata and tags', 'tags', 'metadata',
-    '<<<Source', 'enabled', 'url', 'headers', 'trusted_keys', 'allow_unsigned', 'packs',
+    '<<<Source', 'enabled', 'url', 'headers', 'trusted_keys', 'bundle_feed', 'allow_unsigned', 'packs',
     '<<<Updates', 'refresh_interval_seconds', 'timeout_millis', 'promotion_delay_seconds', 'status',
   ];
   componentDidMount() { this.props.setTitle('Rule feeds'); }
@@ -2015,7 +2016,7 @@ class RuleFeedsPage extends Component {
       defaultTitle: 'All rule feeds',
       defaultValue: () => ({
         id: 'rule-feed_' + uuid(), name: 'Rule feed', description: 'Signed rule packs and virtual patches, checked before they are installed',
-        tags: [], metadata: {}, enabled: true, url: '', headers: {}, trusted_keys: [], allow_unsigned: false, packs: [],
+        tags: [], metadata: {}, enabled: true, url: '', headers: {}, trusted_keys: [], bundle_feed: '', allow_unsigned: false, packs: [],
         refresh_interval_seconds: 3600, timeout_millis: 30000, promotion_delay_seconds: 0,
       }),
       itemName: 'Rule feed',
