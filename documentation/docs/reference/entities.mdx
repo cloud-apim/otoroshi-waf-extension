@@ -158,7 +158,9 @@ Any MaxMind DB file, raw, gzipped or in a tar.gz. See [Geolocation](../reputatio
 | `tiers` | ThreatTier[] | log at 40, tarpit at 70, ban at 90 |
 | `exemptions` | string[] | `[]` — addresses and CIDRs that bypass the fabric |
 | `ban_identity` | `auto` \| `ip` \| `apikey` | `auto` |
-| `waf_block_weight` | number | `50` |
+| `waf_match_weight` | number | `45` — what rules that matched without a block add to the score |
+| `waf_block_weight` | number | `90` — what a WAF block adds to the score |
+| `waf_block_decisive` | boolean | `false` — a WAF block reaches the top tier, whatever the sum |
 | `challenge_provider` | string \| null | `null` — required by a `challenge` tier |
 | `slow_refusal_millis` | number | `0` — how long a refusal is held before it is sent |
 

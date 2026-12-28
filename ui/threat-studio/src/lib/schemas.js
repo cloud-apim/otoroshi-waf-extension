@@ -269,8 +269,8 @@ export const SCHEMAS = {
             label: 'Challenge provider',
             type: 'ref',
             loader: (entities) => entities('challenge-providers').list(),
-            placeholder: 'First enabled one',
-            help: 'What a challenge tier serves',
+            placeholder: 'None: a challenge tier challenges nobody',
+            help: 'What a challenge tier serves. Without one, it lets the request through',
           },
           {
             key: 'slow_refusal_millis',

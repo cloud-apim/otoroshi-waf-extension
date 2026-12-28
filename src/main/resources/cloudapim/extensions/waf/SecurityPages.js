@@ -14,6 +14,7 @@ function securityCall(path, body) {
 
 const THREAT_ACTIONS = [
   { value: 'log', label: 'Log — record only' },
+  { value: 'challenge', label: 'Challenge — ask the caller for a proof' },
   { value: 'throttle', label: 'Throttle — a quota per window, refused past it' },
   { value: 'tarpit', label: 'Tarpit — answer slowly' },
   { value: 'deny', label: 'Deny — refuse this request' },
@@ -88,7 +89,8 @@ class ThreatTiersEditor extends Component {
   };
 
   render() {
-    const tiers = (this.props.value || []).slice().sort((a, b) => (a.min_score || 0) - (b.min_score || 0));
+    // shown by score, whatever their order in the policy: each keeps its own index, which is what a change applies to
+    const tiers = (this.props.value || []).map((tier, idx) => ({ tier, idx })).sort((a, b) => (a.tier.min_score || 0) - (b.tier.min_score || 0));
     return React.createElement(
       'div',
       { className: 'row mb-3' },
@@ -97,7 +99,7 @@ class ThreatTiersEditor extends Component {
         'div',
         { className: 'col-sm-10' },
         tiers.length
-          ? tiers.map(this.renderTier)
+          ? tiers.map(({ tier, idx }) => this.renderTier(tier, idx))
           : suiteNotice('empty', 'info', 'No tier: this policy will never act on anything.'),
         React.createElement(
           'button',
@@ -200,9 +202,34 @@ class ThreatPoliciesPage extends Component {
         ],
       },
     },
+    waf_match_weight: {
+      type: 'number',
+      props: {
+        label: 'WAF match weight',
+        help: 'What rules that matched without reaching a block contribute to the score. Moderate, so that alone they are recorded and not punished',
+      },
+    },
     waf_block_weight: {
       type: 'number',
-      props: { label: 'WAF block weight', help: 'What a WAF denial contributes to the score' },
+      props: {
+        label: 'WAF block weight',
+        help: 'What a WAF block contributes to the score. Set it at or above your deny or ban tier for a block to refuse on its own',
+      },
+    },
+    waf_block_decisive: {
+      type: 'bool',
+      props: { label: 'WAF block is decisive', help: 'On: a WAF block reaches the top tier, whatever the sum' },
+    },
+    challenge_provider: {
+      type: 'select',
+      props: {
+        label: 'Challenge provider',
+        help: 'What a challenge tier serves. Without one, a challenge tier lets the request through',
+        placeholder: 'None: a challenge tier challenges nobody',
+        isClearable: true,
+        valuesFrom: '/bo/api/proxy/apis/waf.extensions.cloud-apim.com/v1/challenge-providers',
+        transformer: (i) => ({ label: i.enabled ? i.name : i.name + ' (disabled)', value: i.id }),
+      },
     },
     slow_refusal_millis: {
       type: 'number',
@@ -234,10 +261,13 @@ class ThreatPoliciesPage extends Component {
     'enabled',
     'dry_run',
     'ban_identity',
+    'waf_match_weight',
     'waf_block_weight',
+    'waf_block_decisive',
     'slow_refusal_millis',
     '<<<Escalation',
     'tiers',
+    'challenge_provider',
     '>>>Never scored',
     'exemptions',
     '>>>Simulate',
@@ -266,13 +296,17 @@ class ThreatPoliciesPage extends Component {
           enabled: true,
           dry_run: true,
           tiers: [
-            { min_score: 40, action: 'log', tarpit_millis: 3000, ban_for_seconds: 3600, status: 403 },
-            { min_score: 70, action: 'tarpit', tarpit_millis: 3000, ban_for_seconds: 3600, status: 403 },
-            { min_score: 90, action: 'ban', tarpit_millis: 3000, ban_for_seconds: 3600, status: 403 },
+            { min_score: 40, action: 'log', tarpit_millis: 3000, ban_for_seconds: 3600, status: 403, throttle_quota: 20, throttle_window_seconds: 10 },
+            { min_score: 70, action: 'tarpit', tarpit_millis: 3000, ban_for_seconds: 3600, status: 403, throttle_quota: 20, throttle_window_seconds: 10 },
+            { min_score: 90, action: 'ban', tarpit_millis: 3000, ban_for_seconds: 3600, status: 403, throttle_quota: 20, throttle_window_seconds: 10 },
           ],
           exemptions: [],
           ban_identity: 'auto',
-          waf_block_weight: 50,
+          waf_match_weight: 45,
+          waf_block_weight: 90,
+          waf_block_decisive: false,
+          challenge_provider: null,
+          slow_refusal_millis: 0,
         }),
         itemName: 'Threat policy',
         formSchema: this.formSchema,
