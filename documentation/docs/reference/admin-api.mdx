@@ -280,6 +280,9 @@ All under `/extensions/cloud-apim/extensions/waf/security`, backoffice-authentic
 | `POST` | `/_contract_fetch` | `{"url":"https://…"}` | Fetch a contract's text once, for it to be stored. Nothing is saved |
 | `GET` | `/_api_report?route_ids=a,b&zombie_days=90` | — | The [API reports](../api/reports.mdx): operations, shadow and zombie endpoints, drift, credentials |
 
+`ref` is `ip:…`, `apikey:…`, `user:…` or `fingerprint:…`. An address alone, IPv4 or IPv6, is an `ip`;
+any other kind is refused.
+
 The API report is also served by the admin API, for an admin api key, at
 `GET /api/extensions/cloud-apim/waf/api/_report` with the same parameters: what a CI asks.
 

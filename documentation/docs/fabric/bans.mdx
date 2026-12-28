@@ -23,6 +23,10 @@ purpose. The map holds every live ban, so the cost is the same whether you hold 
 caller's very next request. Other nodes pick it up on their next refresh — every 10 seconds by
 default.
 
+When the shared state cannot be written, the decision holds on that node alone and is written again
+at each refresh until it is, a ban lifted as much as a ban given. A ban that ends in the meantime is
+dropped.
+
 That bounded staleness is the honest trade: Otoroshi's storage abstraction has no pub/sub, so a few
 seconds of propagation lag buys zero I/O per request.
 
@@ -74,6 +78,10 @@ an hour later when the incident itself has been evicted.*
 | `POST /_unban` | `{"ref": "ip:1.2.3.4"}`, or `{"all": true}` |
 
 All under `/extensions/cloud-apim/extensions/waf/security`. The console does the same from the row.
+
+`ref` is a kind and a value, `ip:`, `apikey:`, `user:` or `fingerprint:`. An address alone, IPv4 or
+IPv6, is read as an `ip`, and any other kind is refused. An IPv6 address may be written in any of its
+forms: `2001:db8::1` bans the caller seen as `2001:db8:0:0:0:0:0:1`.
 
 **Extending measures from the current end, not from now.** Adding an hour to a ban with an hour left
 leaves two. And there is nothing to extend once a ban has lapsed: the call answers that it lapsed

@@ -5,8 +5,10 @@ import org.apache.pekko.stream.Materializer
 import otoroshi.env.Env
 import otoroshi.models.IpFiltering
 import otoroshi.next.plugins.api.*
+import otoroshi.utils.IpAddresses
 import otoroshi.utils.RegexPool
 import otoroshi.utils.TypedMap
+import otoroshi.utils.cache.Caches
 import otoroshi.utils.http.RequestImplicits.*
 import otoroshi.utils.syntax.implicits.*
 import play.api.libs.json.*
@@ -77,17 +79,20 @@ final case class CloudApimFail2BanConfig(
   /**
    * Same three notations Otoroshi's own plugin accepts, so an existing list can be pasted over.
    *
+   * `Ip(...)` and `Cidr(...)` are about the address of the caller, whatever the counter key is made
+   * of. The bare form is about the key.
+   *
    * With one repair: every released Otoroshi hands the whole `Cidr(10.0.0.0/8)` string to
    * `Cidr.fromString`, which does not know about the wrapper and returns `None` — so the notation
    * parses to a filter that matches nothing. The prefix is stripped here. The same fix has been
    * made upstream, so this only differs from an Otoroshi new enough to carry it.
    */
-  def isIgnored(value: String): Boolean = ignored.exists {
+  def isIgnored(key: String, address: String): Boolean = ignored.exists {
     // note that the bare form is a wildcard, not a regex — `RegexPool.apply` escapes `.` and
     // expands `*`, which is what makes `*-probe` the right way to write it
-    case ip if ip.startsWith("Ip(") && ip.endsWith(")")         => RegexPool(ip.substring(3).init).matches(value)
-    case cidr if cidr.startsWith("Cidr(") && cidr.endsWith(")") => IpFiltering.cidr(cidr.substring(5).init).contains(value)
-    case raw                                                    => RegexPool(raw).matches(value)
+    case ip if ip.startsWith("Ip(") && ip.endsWith(")")         => IpAddresses.matches(address, Seq(ip.substring(3).init))
+    case cidr if cidr.startsWith("Cidr(") && cidr.endsWith(")") => IpFiltering.cidr(cidr.substring(5).init).contains(address)
+    case raw                                                    => RegexPool(raw).matches(key)
   }
 
   def refOf(identity: ClientIdentity): IdentityRef =
@@ -182,7 +187,7 @@ object CloudApimFail2BanConfig {
       "type"  -> "bool",
       "label" -> "Dry run",
       "props" -> Json.obj(
-        "help" -> "Count and report, but never issue a ban. The ledger is still charged, so the fabric can still act."
+        "help" -> "Count and report, but never issue a ban nor refuse a banned caller. The ledger is still charged, so the fabric can still act."
       )
     ),
     "max_retry"     -> Json.obj(
@@ -246,7 +251,7 @@ object CloudApimFail2BanConfig {
     "ignored"       -> Json.obj(
       "type"  -> "array",
       "label" -> "Never counted",
-      "props" -> Json.obj("help" -> "Counter keys that are never counted. A wildcard (*-probe), Ip(1.2.3.4) or Cidr(10.0.0.0/8)")
+      "props" -> Json.obj("help" -> "Ip(1.2.3.4) or Cidr(10.0.0.0/8) for the address of the caller, or a wildcard on the counter key (*-probe)")
     ),
     "fabric_weight" -> Json.obj(
       "type"  -> "number",
@@ -267,6 +272,31 @@ private[plugins] object Fail2BanSupport {
   def scopeOf(config: CloudApimFail2BanConfig, attrs: TypedMap)(using env: Env): String =
     config.counterKey.evaluateEl(attrs)
 
+  // the bans a dry run has reported already, by route
+  private val reported = Caches.bounded[String, Boolean](10000)
+
+  /**
+   * Says that a dry run let a banned caller through.
+   *
+   * Once per ban and route, not once per request: a banned caller that keeps coming would otherwise
+   * give more events in dry run than it does refused, which is none.
+   */
+  def reportSpared(mod: SecurityModule, ctx: NgAccessContext, identity: ClientIdentity, entry: BanEntry): Unit = {
+    val key = s"${ctx.route.id}|${entry.ref.key}|${entry.issuedAt}"
+    if (reported.asMap().putIfAbsent(key, true).isEmpty)
+      mod.record(
+        category = "fail2ban",
+        identity = identity,
+        decision = ThreatDecision(action = ThreatAction.Ban, score = entry.score, tier = None, dryRun = true, reason = s"already banned: ${entry.reason}"),
+        tags = entry.tags,
+        signals = Json.obj("ref" -> entry.ref.key, "until" -> entry.until),
+        routeId = ctx.route.id.some,
+        routeName = ctx.route.name.some,
+        message = s"would have refused ${entry.ref.key}, banned until ${entry.until}"
+      )
+    ()
+  }
+
   /**
    * Records one failed response, off the response path.
    *
@@ -283,7 +313,7 @@ private[plugins] object Fail2BanSupport {
   )(using env: Env, ec: ExecutionContext): Unit = {
     ThreatSupport.module.foreach { mod =>
       val scope = scopeOf(config, attrs)
-      if (!config.isIgnored(scope) && config.isInScope(request.thePath) && config.isFailure(status)) {
+      if (!config.isIgnored(scope, request.theIpAddress) && config.isInScope(request.thePath) && config.isFailure(status)) {
         attrs.put(AlreadyCountedKey -> true)
         val identity = ThreatSupport.identityOf(request, attrs)
         val ref      = config.refOf(identity)
@@ -395,13 +425,16 @@ class CloudApimFail2Ban extends NgAccessValidator with NgRequestTransformer {
       case None      => NgAccess.NgAllowed.vfuture
       case Some(mod) =>
         val scope = Fail2BanSupport.scopeOf(config, ctx.attrs)
-        if (config.isIgnored(scope)) {
+        if (config.isIgnored(scope, ctx.request.theIpAddress)) {
           NgAccess.NgAllowed.vfuture
         } else {
           val identity = ThreatSupport.identityOf(ctx.request, ctx.attrs)
           mod.bans.check(identity).filter(_.tags.contains(Fail2Ban.tag)) match {
-            case None        => NgAccess.NgAllowed.vfuture
-            case Some(entry) =>
+            case None                         => NgAccess.NgAllowed.vfuture
+            case Some(entry) if config.dryRun =>
+              Fail2BanSupport.reportSpared(mod, ctx, identity, entry)
+              NgAccess.NgAllowed.vfuture
+            case Some(entry)                  =>
               // already banned: do not count this one too, or the ban extends itself forever
               ctx.attrs.put(Fail2BanSupport.AlreadyCountedKey -> true)
               NgAccess

@@ -55,10 +55,21 @@ class Fail2BanConfigSuite extends munit.FunSuite {
   test("ignored accepts a wildcard, an Ip(...) and a Cidr(...)") {
     val cfg = default.copy(ignored = Seq("Cidr(10.0.0.0/8)", "Ip(192.168.1.1)", "*-probe"))
     // upstream never strips the Cidr(...) wrapper before parsing, so this case matches nothing there
-    assertEquals(cfg.isIgnored("10.4.2.1"), true)
-    assertEquals(cfg.isIgnored("192.168.1.1"), true)
-    assertEquals(cfg.isIgnored("uptime-probe"), true, "the bare form is a wildcard, not a regex")
-    assertEquals(cfg.isIgnored("8.8.8.8"), false)
+    // the counter key is the address alone, which is what these lists were written for
+    assertEquals(cfg.isIgnored("10.4.2.1", "10.4.2.1"), true)
+    assertEquals(cfg.isIgnored("192.168.1.1", "192.168.1.1"), true)
+    assertEquals(cfg.isIgnored("uptime-probe", "8.8.8.8"), true, "the bare form is a wildcard, not a regex")
+    assertEquals(cfg.isIgnored("8.8.8.8", "8.8.8.8"), false)
+  }
+
+  test("Ip(...) and Cidr(...) are about the address, the bare form about the counter key") {
+    val byAddress = default.copy(ignored = Seq("Cidr(10.0.0.0/8)", "Ip(192.168.1.1)", "Ip(172.16.*)", "Ip(2001:db8::1)"))
+    Seq("10.4.2.1", "192.168.1.1", "172.16.3.4", "2001:db8:0:0:0:0:0:1").foreach { address =>
+      assertEquals(byAddress.isIgnored(s"route_a-$address", address), true, address)
+    }
+    assertEquals(byAddress.isIgnored("route_a-8.8.8.8", "8.8.8.8"), false)
+    assertEquals(byAddress.isIgnored("10.4.2.1", "8.8.8.8"), false, "a key that looks like an address is not the caller's")
+    assertEquals(default.copy(ignored = Seq("10.*")).isIgnored("route_a-10.4.2.1", "10.4.2.1"), false)
   }
 
   test("'auto' bans the most specific identity, 'ip' always the address") {

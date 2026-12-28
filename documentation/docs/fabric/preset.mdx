@@ -121,7 +121,7 @@ the preset carry it.
 | `waf_config` | *(empty)* | Required for the WAF section to expand at all. |
 | `gate` · `bots` · `reputation` · `waf` · `response` | `true` | Section switches. |
 | `fail2ban` | `false` | Off by default: it is the one detector your own clients can trip. See [Fail2ban](./fail2ban.mdx). |
-| `fail2ban_dry_run` | `true` | Count and report without banning. Leave it on until the failure statuses have been checked against real traffic. |
+| `fail2ban_dry_run` | `true` | Count and report without banning or refusing anyone. Leave it on until the failure statuses have been checked against real traffic. |
 | `reputation_mode` | `block` | `monitor` scores without ever denying on its own, leaving the decision to the response. |
 | `error_leakage` | `false` | Off by default: it rewrites responses rather than refusing requests. See [error leakage](../response/error-leakage.mdx). |
 | `error_leakage_mode` | `mask` | `monitor` reports a leak and lets the response through as it is. |

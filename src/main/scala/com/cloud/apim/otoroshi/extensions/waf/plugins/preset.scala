@@ -272,7 +272,7 @@ object CloudApimSecuritySuitePresetConfig {
       "type"  -> "bool",
       "label" -> "Fail2ban dry run",
       "props" -> Json.obj(
-        "help" -> "Count and report without banning. Leave it on until the failure statuses have been checked against real traffic."
+        "help" -> "Count and report without banning or refusing anyone. Leave it on until the failure statuses have been checked against real traffic."
       )
     ),
     "response"        -> Json.obj(
