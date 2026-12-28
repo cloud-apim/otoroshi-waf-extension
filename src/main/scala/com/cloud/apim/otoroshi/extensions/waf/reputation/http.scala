@@ -3,8 +3,8 @@ package com.cloud.apim.otoroshi.extensions.waf.reputation
 import org.apache.pekko.stream.Materializer
 import org.apache.pekko.stream.scaladsl.{FileIO, Sink}
 import otoroshi.env.Env
-import play.api.libs.json.JsValue
-import play.api.libs.ws.writeableOf_JsValue
+import play.api.libs.json.{JsString, JsValue}
+import play.api.libs.ws.{writeableOf_JsValue, writeableOf_String}
 
 import scala.concurrent.duration.FiniteDuration
 import scala.concurrent.{ExecutionContext, Future}
@@ -99,8 +99,10 @@ class EnvHttpClient(env: Env) extends ReputationHttpClient {
       .withFollowRedirects(request.followRedirects)
       .withHttpHeaders(request.headers*)
     val prepared = request.body match {
-      case Some(json) => base.withBody(json)
-      case None       => base
+      // a body that is not json, a form for one, comes as a string: sent as json it would be between quotes
+      case Some(text: JsString) => base.withBody(text.value)
+      case Some(json)           => base.withBody(json)
+      case None                 => base
     }
     prepared.execute(request.method.toUpperCase).map { response =>
       HttpResult(response.status, response.bodyAsBytes.toArray, response.headers.view.mapValues(_.toSeq).toMap)

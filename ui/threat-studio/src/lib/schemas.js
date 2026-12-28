@@ -427,6 +427,7 @@ export const SCHEMAS = {
           { key: 'site_key', label: 'Site key', type: 'text', when: (v) => v.type === 'vendor' },
           { key: 'secret_key', label: 'Secret key', type: 'secret', when: (v) => v.type === 'vendor' },
           { key: 'verify_url', label: 'Verification url', type: 'text', when: (v) => v.type === 'vendor' },
+          { key: 'verify_param', label: 'Verification parameter', type: 'text', help: 'The one the answer is sent in: response for most vendors, solution for Friendly Captcha', when: (v) => v.type === 'vendor' },
           { key: 'widget_script_url', label: 'Widget script', type: 'text', when: (v) => v.type === 'vendor' },
           { key: 'widget_html', label: 'Widget html', type: 'textarea', rows: 3, mono: true, when: (v) => v.type === 'vendor' },
           { key: 'response_field', label: 'Response field', type: 'text', when: (v) => v.type === 'vendor' },

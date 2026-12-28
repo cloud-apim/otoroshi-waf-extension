@@ -1309,6 +1309,7 @@ class ChallengeProvidersPage extends Component {
     widget_html: { type: 'string', props: { label: 'Widget html', help: '__SITE_KEY__ is replaced' } },
     response_field: { type: 'string', props: { label: 'Response field name' } },
     verify_url: { type: 'string', props: { label: 'Siteverify url' } },
+    verify_param: { type: 'string', props: { label: 'Siteverify parameter', help: 'The one the answer is sent in: response for most vendors, solution for Friendly Captcha' } },
     site_key: { type: 'string', props: { label: 'Site key' } },
     secret_key: { type: 'password', props: { label: 'Secret key' } },
     title: { type: 'string', props: { label: 'Page title' } },
@@ -1324,7 +1325,7 @@ class ChallengeProvidersPage extends Component {
     '<<<Challenge', 'enabled', 'type', 'title', 'message',
     '>>>Proof of work', 'difficulty_floor', 'difficulty_ceiling', 'challenge_ttl_seconds',
     '>>>Clearance', 'clearance_ttl_seconds', 'cookie_name', 'secret', 'bind_ip', 'bind_ua',
-    '>>>Vendor widget', 'widget_script_url', 'widget_html', 'response_field', 'verify_url', 'site_key', 'secret_key',
+    '>>>Vendor widget', 'widget_script_url', 'widget_html', 'response_field', 'verify_url', 'verify_param', 'site_key', 'secret_key',
   ];
   componentDidMount() { this.props.setTitle('Challenge providers'); }
   client = BackOfficeServices.apisClient('waf.extensions.cloud-apim.com', 'v1', 'challenge-providers');
@@ -1340,7 +1341,7 @@ class ChallengeProvidersPage extends Component {
         difficulty_floor: 18, difficulty_ceiling: 24, challenge_ttl_seconds: 300,
         clearance_ttl_seconds: 1800, cookie_name: 'cloud-apim-clearance', secret: '',
         bind_ip: true, bind_ua: true, widget_script_url: '', widget_html: '', response_field: '',
-        verify_url: '', site_key: '', secret_key: '',
+        verify_url: '', verify_param: 'response', site_key: '', secret_key: '',
         title: 'Checking your browser',
         message: 'This will take a moment. No data about you leaves this page.',
       }),

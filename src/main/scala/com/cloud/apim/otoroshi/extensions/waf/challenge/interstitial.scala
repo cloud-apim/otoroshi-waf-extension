@@ -164,7 +164,8 @@ $vendorScript
       tries++;
       bar.style.width = Math.min(95, tries) + '%';
       var el = document.querySelector('[name="' + payload.response_field + '"]');
-      if (el && el.value) { clearInterval(timer); bar.style.width = '100%'; submit({ token: el.value }); }
+      // some write the state of the widget there while it works, as .UNSTARTED: a value with a leading dot is not an answer
+      if (el && el.value && el.value.charAt(0) !== '.') { clearInterval(timer); bar.style.width = '100%'; submit({ token: el.value }); }
       if (tries > 300) { clearInterval(timer); status.textContent = 'The verification widget did not respond.'; }
     }, 400);
     return;
