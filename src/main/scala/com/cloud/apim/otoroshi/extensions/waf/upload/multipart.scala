@@ -79,7 +79,8 @@ final case class UploadedFile(field: Option[String], filename: String, declared:
  */
 final class UploadScanner(boundary: String, policy: UploadPolicy) {
 
-  private val delimiter  = ByteString("\r\n--" + boundary)
+  private val opening    = ByteString("--" + boundary)
+  private val delimiter  = ByteString("\n--" + boundary)
   private val crlf       = ByteString("\r\n")
   private val blankLine  = ByteString("\r\n\r\n")
   private val maxHeaders = 16 * 1024
@@ -87,7 +88,7 @@ final class UploadScanner(boundary: String, policy: UploadPolicy) {
 
   // the first delimiter has no line break before it, so one is assumed
   private var pending                     = crlf
-  // 0: preamble, 1: after a delimiter, 2: part headers, 3: part body, 4: epilogue
+  // 0: preamble, 1: after a delimiter, 2: part headers, 3: part body, 4: epilogue, 5: a part body begins
   private var state                       = 0
   private var part: Option[PartInspector] = None
   private var count                       = 0
@@ -135,10 +136,17 @@ final class UploadScanner(boundary: String, policy: UploadPolicy) {
 
   private def malformed(detail: String): Unit = fail(UploadViolation(UploadReason.Malformed, detail))
 
-  def feed(chunk: ByteString): Unit = if (!halted && state != 4) {
-    pending = (pending ++ chunk).compact
-    run()
+  def feed(chunk: ByteString): Unit = if (!halted) {
+    if (state == 4) epilogue(chunk)
+    else {
+      pending = (pending ++ chunk).compact
+      run()
+    }
   }
+
+  /** A server that goes on after the closing boundary would find there what nothing here judged. */
+  private def epilogue(rest: ByteString): Unit =
+    if (rest.exists(b => b != '\r' && b != '\n' && b != ' ' && b != '\t')) malformed("content after its closing boundary")
 
   /** The body is over: it must have ended with its closing boundary. */
   def finish(): Unit = {
@@ -159,16 +167,19 @@ final class UploadScanner(boundary: String, policy: UploadPolicy) {
         case 0 | 3 =>
           val i = UploadScanner.indexOf(pending, delimiter)
           if (i < 0) {
-            // all but what could be the start of a delimiter is content
-            val n = pending.size - (delimiter.size - 1)
+            // all but what could be the start of a delimiter, with the \r before it, is content
+            val n = pending.size - delimiter.size
             if (n > 0) {
               if (state == 3) part.foreach(_.feed(pending.take(n)))
               pending = pending.drop(n)
             }
             going = false
+          } else if (i == 0 || pending(i - 1) != '\r') {
+            // some servers end the part here, others read on
+            malformed("a boundary after a bare line feed")
           } else {
             if (state == 3) part.foreach { p =>
-              p.feed(pending.take(i))
+              p.feed(pending.take(i - 1))
               if (!halted) p.end()
               if (seen.size < 50) seen += p.file
             }
@@ -180,6 +191,7 @@ final class UploadScanner(boundary: String, policy: UploadPolicy) {
           if (pending.size < 2) going = false
           else if (pending(0) == '-' && pending(1) == '-') {
             state = 4
+            epilogue(pending.drop(2))
             pending = ByteString.empty
             going = false
           } else {
@@ -199,7 +211,7 @@ final class UploadScanner(boundary: String, policy: UploadPolicy) {
           if (pending.size >= 2 && pending(0) == '\r' && pending(1) == '\n') {
             start(ByteString.empty)
             pending = pending.drop(2)
-            state = 3
+            state = 5
           } else {
             val end = UploadScanner.indexOf(pending, blankLine)
             if (end < 0) {
@@ -208,9 +220,14 @@ final class UploadScanner(boundary: String, policy: UploadPolicy) {
             } else {
               start(pending.take(end))
               pending = pending.drop(end + 4)
-              state = 3
+              state = 5
             }
           }
+        case 5     =>
+          // a boundary without its own line break: an empty part for some, the content of this one for others
+          if (pending.startsWith(opening)) malformed("a boundary right after the headers of a part")
+          else if (opening.startsWith(pending)) going = false
+          else state = 3
         case _     =>
           pending = ByteString.empty
           going = false
@@ -219,25 +236,34 @@ final class UploadScanner(boundary: String, policy: UploadPolicy) {
   }
 
   /** A part begins: a form field is the WAF's to read, a file is judged here. */
-  private def start(headers: ByteString): Unit = {
-    val fields      = UploadScanner.headers(headers)
-    val disposition = fields.get("content-disposition").map(UploadScanner.params).getOrElse(Map.empty)
-    val field       = disposition.get("name")
-    val filename    = disposition.get("filename*").flatMap(UploadScanner.extended).orElse(disposition.get("filename"))
-    filename.filter(_.nonEmpty) match {
-      case None      => ()
-      case Some(raw) =>
-        count += 1
-        if (policy.maxFiles > 0 && count > policy.maxFiles)
-          fail(UploadViolation(UploadReason.TooManyFiles, s"more than ${policy.maxFiles} files", field, Some(raw)))
+  private def start(headers: ByteString): Unit =
+    UploadScanner.headers(headers) match {
+      case Left(problem) => malformed(s"a part with $problem")
+      case Right(fields) =>
+        val dispositions = fields.collect { case ("content-disposition", v) => v }
+        val types        = fields.collect { case ("content-type", v) => v }
+        if (dispositions.size > 1 || types.size > 1) malformed("a part that gives the same header twice")
         else {
-          val name = FileName.of(raw)
-          FileName.check(name, policy.deniedExtensions, policy.allowedExtensions) match {
-            case Some((reason, detail)) => fail(UploadViolation(reason, detail, field, Some(raw)))
-            case None                   => part = Some(new PartInspector(field, raw, name, fields.get("content-type"), this, policy, budget))
+          val disposition = dispositions.headOption.getOrElse("")
+          UploadScanner.fileNames(disposition) match {
+            case Left(problem) => malformed(s"a part with $problem")
+            case Right(names)  => names.headOption.foreach(raw => open(UploadScanner.params(disposition).get("name"), raw, names, types.headOption))
           }
         }
     }
+
+  /** A file begins, under names that are all judged: which one the server keeps is not known here. */
+  private def open(field: Option[String], raw: String, names: Seq[String], declared: Option[String]): Unit = {
+    count += 1
+    if (policy.maxFiles > 0 && count > policy.maxFiles)
+      fail(UploadViolation(UploadReason.TooManyFiles, s"more than ${policy.maxFiles} files", field, Some(raw)))
+    else
+      names
+        .flatMap(n => FileName.readings(n).map(r => (n, FileName.check(FileName.of(r), policy.deniedExtensions, policy.allowedExtensions))))
+        .collectFirst { case (n, Some((reason, detail))) => UploadViolation(reason, detail, field, Some(n)) } match {
+        case Some(v) => fail(v)
+        case None    => part = Some(new PartInspector(field, raw, FileName.of(raw), declared, this, policy, budget))
+      }
   }
 }
 
@@ -249,7 +275,11 @@ object UploadScanner {
    */
   def boundaryOf(contentType: Option[String]): Option[Either[String, String]] =
     contentType.filter(ct => MediaType.of(ct) == "multipart/form-data").map { ct =>
-      params(ct).get("boundary").map(_.trim).filter(b => b.nonEmpty && b.length <= 200).toRight("no boundary")
+      parameters(ct).collect { case ("boundary", b) => b.trim }.distinct match {
+        case Seq(b) if b.nonEmpty && b.length <= 200 => Right(b)
+        case several if several.size > 1             => Left("two boundaries")
+        case _                                       => Left("no boundary")
+      }
     }
 
   /** Where `needle` first starts in `hay`, or -1. */
@@ -265,19 +295,63 @@ object UploadScanner {
     -1
   }
 
-  /** A part's headers, by lower-cased name. Browsers send UTF-8 file names as they are. */
-  def headers(block: ByteString): Map[String, String] =
-    block.utf8String
-      .split("\r\n")
-      .toSeq
-      .flatMap { line =>
-        val i = line.indexOf(':')
-        Option.when(i > 0)(line.substring(0, i).trim.toLowerCase -> line.substring(i + 1).trim)
-      }
-      .toMap
+  /**
+   * A part's headers, in order, with lower-cased names. Browsers send UTF-8 file names as they are.
+   *
+   * A line that begins with a space goes on with the header before it. What servers would cut in
+   * different places is a `Left`: a line break of another kind, or one in the middle of a value.
+   */
+  def headers(block: ByteString): Either[String, Seq[(String, String)]] = {
+    val lines = block.utf8String.split("\r\n").toSeq
+    if (lines.exists(l => l.contains('\r') || l.contains('\n'))) Left("a bare line break in its headers")
+    else if (lines.headOption.exists(folded)) Left("headers that begin with a space")
+    else {
+      val unfolded = lines.foldLeft(Vector.empty[String]) { (acc, l) => if (folded(l)) acc.init :+ s"${acc.last}\r${l.trim}" else acc :+ l }
+      if (unfolded.exists(cutsValue)) Left("a value on two lines")
+      else
+        Right(unfolded.map(_.replace('\r', ' ')).flatMap { line =>
+          val i = line.indexOf(':')
+          Option.when(i > 0)(line.substring(0, i).trim.toLowerCase -> line.substring(i + 1).trim)
+        })
+    }
+  }
+
+  private def folded(line: String): Boolean = line.startsWith(" ") || line.startsWith("\t")
+
+  /** Whether one of the places a header was folded at, marked by a `\r`, is between quotes. */
+  private def cutsValue(line: String): Boolean = {
+    var quoted = false
+    line.exists { c =>
+      if (c == '"') quoted = !quoted
+      c == '\r' && quoted
+    }
+  }
+
+  private val nameParameter = """(?i)filename\s*\*?[0-9]*\*?\s*=""".r
+
+  /**
+   * The names a `Content-Disposition` gives its file: none when it is a form field, the RFC 8187 one
+   * first when there are two.
+   *
+   * Two are common, `filename` being the plain version of `filename*` for who does not read it, and
+   * then both end the same way. A part whose names could be read as two different files is a `Left`.
+   */
+  def fileNames(disposition: String): Either[String, Seq[String]] = {
+    val all      = parameters(disposition).filter(_._1.startsWith("filename"))
+    val plain    = all.collect { case ("filename", v) => v }
+    val extended = all.collect { case ("filename*", v) => UploadScanner.extended(v).getOrElse(v) }
+    val names    = (extended ++ plain).filter(_.nonEmpty)
+    if (plain.size > 1 || extended.size > 1) Left("the same file name parameter twice")
+    else if (nameParameter.findAllIn(disposition).size != plain.size + extended.size) Left("a file name given in pieces, or inside another value")
+    else if (names.map(n => FileName.of(n).last).distinct.size > 1) Left(s"two names for its file, '${names.head}' and '${names.last}'")
+    else Right(names)
+  }
 
   /** The parameters of a header value, `form-data; name="f"; filename="a.png"`, by lower-cased name. */
-  def params(value: String): Map[String, String] = {
+  def params(value: String): Map[String, String] = parameters(value).toMap
+
+  /** The same, in order, with the ones given twice. */
+  def parameters(value: String): Seq[(String, String)] = {
     val segments = ArrayBuffer.empty[String]
     val current  = new StringBuilder
     var quoted   = false
@@ -303,16 +377,15 @@ object UploadScanner {
           if (v.length >= 2 && v.startsWith("\"") && v.endsWith("\"")) v.substring(1, v.length - 1).replace("\\\"", "\"") else v
         )
       }
-    }.toMap
-  }
-
-  /** An RFC 8187 value, `UTF-8''na%C3%AFve.png`, decoded. */
-  def extended(value: String): Option[String] = {
-    val i = value.indexOf("''")
-    Option.when(i >= 0)(value).flatMap { v =>
-      Try(java.net.URLDecoder.decode(v.substring(i + 2).replace("+", "%2B"), v.substring(0, i).trim)).toOption
     }
   }
+
+  /** An RFC 8187 value, `UTF-8''na%C3%AFve.png` or `UTF-8'fr'na%C3%AFve.png`, decoded. */
+  def extended(value: String): Option[String] =
+    value.split("'", 3) match {
+      case Array(charset, _, name) => Try(java.net.URLDecoder.decode(name.replace("+", "%2B"), charset.trim)).toOption
+      case _                       => None
+    }
 }
 
 /** One uploaded file, read as it streams: its kind from its first bytes, its size, its archive contents. */
@@ -333,6 +406,9 @@ private[upload] final class PartInspector(
   private var classified                        = false
   private var detected: Option[Detected]        = None
   private var archive: Option[ArchiveReader]    = None
+  // the end of what was read of a file that should carry no code, for a marker cut between two chunks
+  private var watched: Option[String]           = None
+  private val overlap                           = 64
 
   private def fail(reason: UploadReason, detail: String): Unit = scanner.fail(UploadViolation(reason, detail, field, Some(raw)))
 
@@ -390,11 +466,19 @@ private[upload] final class PartInspector(
     size += bytes.size
     toSpool(bytes)
     if (policy.maxFileSize > 0L && size > policy.maxFileSize) fail(UploadReason.FileTooLarge, s"larger than ${policy.maxFileSize} bytes")
-    else if (classified) archive.foreach(_.feed(bytes))
+    else if (classified) follow(bytes)
     else {
-      head = head ++ bytes
+      // the head is the same however the file is cut
+      val (first, rest) = bytes.splitAt(sniffSize - head.size)
+      head = head ++ first
       if (head.size >= sniffSize) classify()
+      if (rest.nonEmpty && !scanner.halted) follow(rest)
     }
+  }
+
+  private def follow(bytes: ByteString): Unit = {
+    archive.foreach(_.feed(bytes))
+    watch(bytes)
   }
 
   def end(): Unit = {
@@ -420,6 +504,7 @@ private[upload] final class PartInspector(
       fail(UploadReason.TypeNotAllowed, s"${d.format} content, a kind that is not accepted (${d.kind})")
     else if (Magic.polyglot(d, head)) fail(UploadReason.Polyglot, s"${d.format} content that also carries code")
     else if (policy.checkMismatch) Magic.mismatch(d, name.last, mediaType).foreach(m => fail(UploadReason.TypeMismatch, m))
+    if (!scanner.halted && Set("image", "document", "media").contains(d.kind)) watched = Some(Magic.lowered(head.takeRight(overlap)))
     if (!scanner.halted && d.kind == "archive") {
       val ctx    = new ArchiveContext(policy.archives, budget, policy.deniedExtensions, scanner.fail, () => scanner.halted, field, Some(raw))
       val reader = new ArchiveReader(d.format, ctx)
@@ -427,5 +512,16 @@ private[upload] final class PartInspector(
       reader.feed(head)
     }
     head = ByteString.empty
+  }
+
+  /** Code is looked for up to the end: an interpreter does not mind how far it is. */
+  private def watch(bytes: ByteString): Unit = for (before <- watched; d <- detected) {
+    val text = before + Magic.lowered(bytes)
+    watched = Some(text.takeRight(overlap))
+    if (Magic.carriesCode(d, text)) {
+      watched = None
+      if (d.format != "svg") fail(UploadReason.Polyglot, s"${d.format} content that also carries code")
+      else if (policy.deniedKinds.contains("html")) fail(UploadReason.DeniedType, "svg-with-script content, a kind that is refused (html)")
+    }
   }
 }

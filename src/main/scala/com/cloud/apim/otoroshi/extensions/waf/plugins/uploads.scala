@@ -279,9 +279,9 @@ class CloudApimUploadGuard extends NgRequestTransformer {
                   if (!prefix.truncated) reader.finish()
                 } match {
                   case Failure(e) =>
-                    logger.error("could not read an upload, it goes through as it is", e)
+                    // what nothing here could read was not judged: monitor mode lets it through, as anything else
                     reader.close()
-                    Right(request.copy(body = prefix.resume)).vfuture
+                    refuse(ctx, config, unread(e), request, Some(scanner), () => prefix.drain(), Some(prefix.resume))
                   case Success(_) =>
                     scanner.violation match {
                       case Some(v)                  =>
@@ -324,6 +324,7 @@ class CloudApimUploadGuard extends NgRequestTransformer {
       if (config.enforces) throw new UploadRefusedException(v.reason.name)
     }
     def check(): Unit = refuseIf(scanner.violation)
+    def read(piece: => Unit): Unit = if (!scanner.halted) Try(piece).failed.foreach(e => scanner.fail(unread(e)))
     // WAF-5: the scanner answers once a file is whole, so the last chunk waits for it: the backend
     // never receives a complete upload the scanner has not cleared
     val holds = config.scanner.isDefined
@@ -331,12 +332,12 @@ class CloudApimUploadGuard extends NgRequestTransformer {
     val reading = Flow[ByteString]
       .statefulMap(() => Option.empty[ByteString])(
         { (held, chunk) =>
-          if (!scanner.halted) reader.feed(chunk)
+          read(reader.feed(chunk))
           check()
           if (holds) (Some(chunk), held.toList) else (None, chunk :: Nil)
         },
         { held =>
-          if (!scanner.halted) reader.finish()
+          read(reader.finish())
           check()
           last.trySuccess(held)
           None
@@ -357,6 +358,11 @@ class CloudApimUploadGuard extends NgRequestTransformer {
         done.onComplete(_ => reader.close())(ExecutionContext.parasitic)
         mat
       }
+  }
+
+  private def unread(e: Throwable): UploadViolation = {
+    logger.error("could not read an upload", e)
+    UploadViolation(UploadReason.Malformed, "an upload that could not be read")
   }
 
   /** The malware scanner of this route, if it has one, as the scanner reads it. */

@@ -187,7 +187,173 @@ class UploadSuite extends munit.FunSuite {
     assertEquals(reason(three, UploadPolicy(allowedKinds = Set("document"))), Some("type_not_allowed"))
   }
 
+  /** One part whose headers are given as they are sent. */
+  private def raw(headers: String, body: ByteString = text): ByteString =
+    ByteString(s"--$boundary\r\n$headers\r\n\r\n") ++ body ++ ByteString(s"\r\n--$boundary--\r\n")
+
+  private def disposition(names: String): ByteString = raw(s"""Content-Disposition: form-data; name="f"; $names""")
+
+  test("every name a part gives its file is judged") {
+    Seq(
+      """filename="shell.php"; filename*=UTF-8''photo.png""",
+      """filename="photo.png"; filename*=UTF-8''shell.php""",
+      """filename="photo.png"; filename*=UTF-8'en'shell.php""",
+      """filename*=nowhere''shell.php""",
+      """filename="shell.p\hp"""",
+      """filename="=?utf-8?b?c2hlbGwucGhw?="""",
+      """filename="=?utf-8?q?shell=2Ephp?=""""
+    ).foreach { names =>
+      val found = reason(disposition(names))
+      assert(found.exists(Set("denied_extension", "malformed_multipart")), s"$names: $found")
+    }
+    // the plain version of a name, for who does not read the other
+    assertEquals(reason(disposition("""filename="na_ve.CSV"; filename*=UTF-8''na%C3%AFve.csv""")), None)
+    assertEquals(scan(disposition("""filename="na_ve.csv"; filename*=UTF-8''na%C3%AFve.csv""")).files.map(_.filename), Seq("naïve.csv"))
+    assertEquals(reason(disposition("""filename="C:\Users\jane\report.csv"""")), None)
+  }
+
+  test("a part that says two different things is malformed") {
+    Seq(
+      disposition("""filename="a.png"; filename*=UTF-8''a.txt"""),
+      disposition("""filename="a.csv"; filename="b.csv""""),
+      disposition("""filename*0="shell."; filename*1="php""""),
+      disposition("""x="; filename="shell.php""""),
+      raw("Content-Disposition: form-data; name=\"f\"; filename=\"a.csv\"\r\nContent-Disposition: form-data; name=\"f\"; filename=\"b.csv\""),
+      raw("Content-Disposition: form-data; name=\"f\"; filename=\"a.csv\"\r\nContent-Type: text/csv\r\nContent-Type: text/html"),
+      raw("Content-Disposition: form-data; name=\"f\"\nContent-Type: text/csv"),
+      raw("Content-Disposition: form-data; name=\"f\"; filename=\"shell.\r\n php\"")
+    ).foreach(body => assertEquals(reason(body), Some("malformed_multipart"), body.utf8String))
+  }
+
+  test("a folded header is read whole") {
+    val folded = raw("Content-Disposition: form-data; name=\"f\";\r\n\tfilename=\"shell.php\"")
+    Seq(0, 1, 5).foreach(size => assertEquals(reason(folded, chunk = size), Some("denied_extension")))
+    assertEquals(reason(raw("Content-Disposition: form-data;\r\n name=\"f\";\r\n filename=\"a.csv\"")), None)
+  }
+
+  test("a boundary is one for every server, and nothing follows the last one") {
+    val clean  = multipart(file("data.csv", text))
+    val hidden = s"--$boundary\r\nContent-Disposition: form-data; name=\"g\"; filename=\"shell.php\"\r\n\r\nx"
+    Seq(0, 1, 7, 64).foreach { size =>
+      assertEquals(reason(clean ++ ByteString("\r\n \r\n"), chunk = size), None, s"chunks of $size")
+      assertEquals(reason(clean ++ ByteString(hidden), chunk = size), Some("malformed_multipart"), s"chunks of $size")
+      // a field whose value holds a part, for a server that ends lines at a line feed, or asks for none
+      Seq(s"v\n$hidden", s"\n$hidden", hidden).foreach { value =>
+        assertEquals(reason(multipart(Part("a", None, None, ByteString(value))), chunk = size), Some("malformed_multipart"), s"chunks of $size")
+      }
+      assertEquals(reason(multipart(Part("a", None, None, ByteString(s"a\n--${boundary.dropRight(1)}\n-")), Part("b", None, None, ByteString.empty)), chunk = size), None)
+    }
+    assertEquals(UploadScanner.boundaryOf(Some("multipart/form-data; boundary=a; boundary=b")), Some(Left("two boundaries")))
+  }
+
+  test("code is found however far it is in an image, and across two chunks") {
+    val noise = ByteString({ val b = new Array[Byte](3 * 1024 * 1024); new scala.util.Random(42).nextBytes(b); b })
+    val head  = png.take(8)
+    Seq(64 * 1024, 64 * 1024 - 3, 2 * 1024 * 1024).foreach { at =>
+      val image = head ++ noise.take(at) ++ ByteString("<?php system($_GET['c']); ?>") ++ noise.take(5000)
+      Seq(1000, 65536).foreach(size => assertEquals(reason(multipart(file("a.png", image)), chunk = size), Some("polyglot"), s"at $at"))
+    }
+    assertEquals(reason(multipart(file("a.png", head ++ noise ++ ByteString("<%@ page import=\"java.io.*\" %>")))), Some("polyglot"))
+    assertEquals(reason(multipart(file("a.png", head ++ noise ++ ByteString("<%@") ++ noise))), None, "three bytes are not code")
+    val svg = ByteString("<svg xmlns=\"http://www.w3.org/2000/svg\"><!--" + "x" * 70000 + "-->")
+    assertEquals(reason(multipart(file("a.svg", svg ++ ByteString("<script>alert(1)</script></svg>"))), chunk = 1000), Some("denied_type"))
+    assertEquals(reason(multipart(file("a.svg", svg ++ ByteString("</svg>"))), chunk = 1000), None)
+  }
+
   // ---------------------------------------------------------------- archives
+
+  /** One tar entry, its header and its content, padded. */
+  private def tarEntry(name: String, body: ByteString = text, kind: Char = '0', link: String = "", magic: String = "ustar\u000000"): ByteString = {
+    val b = new Array[Byte](512)
+    def put(at: Int, s: String): Unit = s.getBytes("UTF-8").zipWithIndex.foreach { case (c, i) => b(at + i) = c }
+    put(0, name)
+    put(100, "0000644\u0000")
+    put(124, f"${body.size.toLong}%o".reverse.padTo(11, '0').reverse)
+    put(148, "        ")
+    b(156) = kind.toByte
+    put(157, link)
+    put(257, magic)
+    put(148, f"${b.map(_ & 0xff).sum}%o".reverse.padTo(6, '0').reverse + "\u0000 ")
+    ByteString(b) ++ body ++ ByteString(new Array[Byte]((512 - body.size % 512) % 512))
+  }
+
+  private def tar(entries: ByteString*): ByteString = entries.foldLeft(ByteString.empty)(_ ++ _) ++ ByteString(new Array[Byte](1024))
+
+  private def pax(key: String, value: String): ByteString = {
+    val line = s" $key=$value\n"
+    val size = LazyList.from(line.length).find(n => n == n.toString.length + line.length).get
+    tarEntry("PaxHeader", ByteString(s"$size$line"), 'x')
+  }
+
+  test("a tar is opened, compressed or not") {
+    val clean = tar(tarEntry("docs/", ByteString.empty, '5'), tarEntry("docs/readme.txt"), tarEntry("docs/latest", ByteString.empty, '2', "readme.txt"), pax("path", "docs/a.png"), tarEntry("x", png))
+    val slips = Seq(
+      tar(tarEntry("ok.txt"), tarEntry("../../etc/cron.d/x")),
+      tar(tarEntry("ok.txt"), tarEntry("../x", magic = "")),
+      tar(pax("path", "../../x"), tarEntry("ok.txt")),
+      tar(tarEntry("././@LongLink", ByteString("../../x\u0000"), 'L'), tarEntry("ok.txt")),
+      tar(tarEntry("a/out", ByteString.empty, '2', "../../etc")),
+      tar(tarEntry("out", ByteString.empty, '1', "/etc/passwd"))
+    )
+    Seq[(String, ByteString => ByteString)]("a.tar" -> identity, "a.tar.gz" -> gzip).foreach { case (name, pack) =>
+      Seq(0, 100).foreach { size =>
+        assertEquals(reason(multipart(file(name, pack(clean))), chunk = size), None, name)
+        slips.foreach(t => assertEquals(reason(multipart(file(name, pack(t))), chunk = size), Some("zip_slip"), name))
+      }
+      val shell = multipart(file(name, pack(tar(tarEntry("www/shell.php")))))
+      assertEquals(reason(shell), None)
+      assertEquals(reason(shell, UploadPolicy(archives = ArchiveLimits(checkEntryExtensions = true))), Some("denied_extension"))
+    }
+    // the tar of a gzip file is not a level of its own, what it holds is
+    val flat = UploadPolicy(archives = ArchiveLimits(maxDepth = 1))
+    assertEquals(reason(multipart(file("a.tar.gz", gzip(clean))), flat), None)
+    val inside = tar(tarEntry("b.zip", zip("../x" -> text)()))
+    assertEquals(reason(multipart(file("a.tar.gz", gzip(inside)))), Some("zip_slip"))
+    assertEquals(reason(multipart(file("a.tar.gz", gzip(inside))), flat), Some("archive_depth"))
+    assertEquals(reason(multipart(file("a.zip", zip("b.tar.gz" -> gzip(slips.head))()))), Some("zip_slip"))
+  }
+
+  test("a tar tools would read in different ways is not readable") {
+    val broken = tarEntry("a.txt").toArray
+    broken(0) = 'b'
+    Seq(
+      tar(tarEntry("ok.txt"), ByteString(broken)),
+      tar(tarEntry("ok.txt")).dropRight(1024) ++ ByteString("x" * 30),
+      tar(tarEntry("dir", text, '5')),
+      tar(tarEntry("sparse", text, 'S')),
+      tar(pax("GNU.sparse.name", "../x"), tarEntry("ok.txt"))
+    ).zipWithIndex.foreach { case (t, i) => assertEquals(reason(multipart(file("a.tar.gz", gzip(t)))), Some("unreadable_archive"), s"tar $i") }
+  }
+
+  /** The same bytes with one name replaced by another as long, at the first or the last place it is. */
+  private def renamed(archive: ByteString, from: String, to: String, last: Boolean): ByteString = {
+    val s = archive.decodeString("ISO-8859-1")
+    val i = if (last) s.lastIndexOf(from) else s.indexOf(from)
+    archive.take(i) ++ ByteString(to) ++ archive.drop(i + from.length)
+  }
+
+  test("a zip lists what it holds, and ends there") {
+    val archive = zip("a.txt" -> text, "bb/cc.txt" -> text)()
+    val allow   = UploadPolicy(archives = ArchiveLimits(unreadable = "allow"))
+    def of(bytes: ByteString, policy: UploadPolicy = UploadPolicy()) = {
+      val found = Seq(0, 11).map(size => reason(multipart(file("a.zip", bytes)), policy, size))
+      assertEquals(found.distinct.size, 1)
+      found.head
+    }
+    assertEquals(of(archive), None)
+    assertEquals(of(zip()()), None)
+    assertEquals(of(renamed(archive, "bb/cc.txt", "bb/cc.php", last = true)), Some("unreadable_archive"))
+    // the name most tools extract it under is judged either way
+    assertEquals(of(renamed(archive, "bb/cc.txt", "../cc.txt", last = true)), Some("zip_slip"))
+    assertEquals(of(renamed(archive, "bb/cc.txt", "../cc.txt", last = true), allow), Some("zip_slip"))
+    assertEquals(of(renamed(archive, "bb/cc.txt", "../cc.txt", last = false)), Some("zip_slip"))
+    assertEquals(of(archive ++ zip("../x" -> text)()), Some("unreadable_archive"))
+    assertEquals(of(archive.dropRight(10)), Some("unreadable_archive"))
+    val end = zip()()
+    assertEquals(end.size, 22)
+    assertEquals(of(archive.dropRight(2) ++ ByteString(22, 0) ++ end), Some("unreadable_archive"))
+    assertEquals(of(archive.dropRight(2) ++ ByteString(5, 0) ++ ByteString("hello")), None)
+  }
 
   test("a clean archive is inflated and accepted, stored or deflated") {
     val entries = Seq("docs/readme.txt" -> text, "img/a.png" -> png)

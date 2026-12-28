@@ -58,6 +58,28 @@ final case class FileName(raw: String, effective: String, extensions: Seq[String
 
 object FileName {
 
+  private val encodedWord = """=\?([^?\s]+)\?([bBqQ])\?([^?\s]*)\?=""".r
+
+  /**
+   * Every way a server may read this name, itself first.
+   *
+   * A backslash in a quoted name either separates directories or escapes the next character, and
+   * some libraries decode the encoded words of a mail header: `=?utf-8?b?c2hlbGwucGhw?=` is stored
+   * as `shell.php`.
+   */
+  def readings(raw: String): Seq[String] = {
+    val unescaped = raw.replaceAll("\\\\(.)", "$1")
+    val decoded   = encodedWord.replaceAllIn(raw, m => java.util.regex.Matcher.quoteReplacement(word(m.group(1), m.group(2), m.group(3)).getOrElse(m.matched)))
+    Seq(raw, unescaped, decoded).distinct
+  }
+
+  private def word(charset: String, coding: String, text: String): Option[String] = scala.util.Try {
+    val bytes =
+      if (coding.equalsIgnoreCase("b")) java.util.Base64.getMimeDecoder.decode(text)
+      else java.net.URLDecoder.decode(text.replace("%", "%25").replace("+", "%2B").replace('_', ' ').replace('=', '%'), StandardCharsets.ISO_8859_1).getBytes(StandardCharsets.ISO_8859_1)
+    new String(bytes, charset.takeWhile(_ != '*'))
+  }.toOption
+
   def of(raw: String): FileName = {
     val base      = raw.split("[/\\\\]").lastOption.getOrElse(raw)
     val nul       = base.indexOf('\u0000')
@@ -87,6 +109,15 @@ object FileName {
   def escapes(entry: String): Boolean = {
     val n = entry.replace('\\', '/')
     n.startsWith("/") || n.matches("^[A-Za-z]:.*") || n.split('/').contains("..")
+  }
+
+  /** Whether a link of an archive, at `entry`, points out of the directory it is extracted to. */
+  def linksOut(entry: String, target: String): Boolean = {
+    val to    = target.replace('\\', '/')
+    // how deep the walk is under that directory, from the one the link is in
+    val start = entry.replace('\\', '/').split('/').filter(s => s.nonEmpty && s != ".").dropRight(1).length
+    to.startsWith("/") || to.matches("^[A-Za-z]:.*") ||
+      to.split('/').filter(s => s.nonEmpty && s != ".").scanLeft(start)((depth, s) => if (s == "..") depth - 1 else depth + 1).exists(_ < 0)
   }
 }
 
@@ -133,7 +164,7 @@ object Magic {
       else if (at(head, 0, 0xfd, 0x37, 0x7a, 0x58, 0x5a, 0x00)) is("archive", "xz")
       else if (at(head, 0, 0x28, 0xb5, 0x2f, 0xfd)) is("archive", "zstd")
       else if (ascii(head, 0, "BZh") && head.size > 3 && head(3) >= '1' && head(3) <= '9') is("archive", "bzip2")
-      else if (ascii(head, 257, "ustar")) is("archive", "tar")
+      else if (ascii(head, 257, "ustar") || tarHeader(head)) is("archive", "tar")
       else if (at(head, 0, 0x7f, 0x45, 0x4c, 0x46)) is("executable", "elf")
       else if (ascii(head, 0, "MZ")) is("executable", "pe")
       else if (
@@ -148,6 +179,18 @@ object Magic {
       else None
     binary.getOrElse(textual(head))
   }
+
+  /** Whether a block is a tar header, the oldest ones included: they have no magic, only a sum of their own bytes. */
+  def tarHeader(block: ByteString): Boolean =
+    block.size >= 512 && block(0) != 0 && {
+      val said = block.slice(148, 156).utf8String.takeWhile(_ != '\u0000').trim
+      said.nonEmpty && said.forall(c => c >= '0' && c <= '7') && {
+        val bytes = block.take(512).zipWithIndex.map { case (b, i) => if (i >= 148 && i < 156) ' '.toByte else b }
+        val sum   = Integer.parseInt(said, 8)
+        // some old writers added signed bytes
+        sum == bytes.map(_ & 0xff).sum || sum == bytes.map(_.toInt).sum
+      }
+    }
 
   private def textual(head: ByteString): Detected = {
     val window   = head.take(8192)
@@ -190,6 +233,15 @@ object Magic {
       val lower = lowered(head)
       lower.contains("<?php") || lower.contains("<%@") || lower.contains("<script")
     }
+
+  // three bytes come up by chance in a few megabytes of pixels, the name of a directive does not
+  private val directive =
+    "<%@\\s{0,16}(?:page|include|taglib|tag|attribute|variable|language|import|control|master|register|assembly|webhandler|webservice|application|implements|reference|outputcache)".r
+
+  /** What a file carries past its head, if it is of a kind that carries no code: see [[polyglot]], and scripts for an SVG. */
+  def carriesCode(detected: Detected, lower: String): Boolean =
+    if (detected.format == "svg") activeContent(lower) || serverScript(lower)
+    else lower.contains("<?php") || lower.contains("<script") || directive.findFirstIn(lower).isDefined
 
   /** The kinds a file with this extension can be. */
   val byExtension: Map[String, Set[String]] = {
