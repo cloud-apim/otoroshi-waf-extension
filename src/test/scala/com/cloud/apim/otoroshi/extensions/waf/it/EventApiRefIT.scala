@@ -63,6 +63,12 @@ class EventApiRefIT extends munit.FunSuite {
         assertEquals((withKey \ "api_id").as[String], keyed.id)
         assertEquals((withKey \ "api_ref").as[JsValue], Json.obj("api" -> keyed.id, "plan" -> "gold", "sub" -> sub))
 
+        // the waf trail of the same call is about the same api and key
+        val (_, events) = EmittedEvents.of(keyedRoute.id)(Gateway.call(keyedRoute, "/?probe=1", headers = TestApis.credentials(key)))
+        val trail       = EmittedEvents.ofType(events, "CloudApimWafTrailEvent").head
+        assertEquals((trail \ "apikey").as[String], key.clientId)
+        assertEquals((trail \ "route" \ "api_ref").as[String], keyed.id)
+
         val open = eventOf(publicRoute)
         assertEquals((open \ "api_ref").as[JsValue], Json.obj("api" -> public.id, "plan" -> "open", "sub" -> JsNull))
       } finally {

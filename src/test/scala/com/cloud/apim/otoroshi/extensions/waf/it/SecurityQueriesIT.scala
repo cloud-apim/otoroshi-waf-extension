@@ -147,7 +147,10 @@ class SecurityQueriesIT extends munit.FunSuite {
         Seq(
           trailEvent("w1", Seq(942100, 942110), blocking = false, blocked = true),
           trailEvent("w2", Seq(942100), blocking = true, blocked = true),
-          trailEvent("w3", Seq(949110), blocking = true, blocked = false, "route_2", "checkout")
+          trailEvent("w3", Seq(949110), blocking = true, blocked = false, "route_2", "checkout") ++ Json.obj(
+            "apikey" -> "client-1",
+            "route"  -> Json.obj("id" -> "route_2", "name" -> "checkout", "api_ref" -> "api_1", "groups" -> Json.arr())
+          )
         )
       )
     }
@@ -246,6 +249,27 @@ class SecurityQueriesIT extends munit.FunSuite {
       )
     )
     assertEquals((scoped.data \ "value").as[Long], 0L)
+  }
+
+  test("a filter on errors changes nothing, these tables have no such column") {
+    val window = Filters(Instant.now().minusSeconds(3600), Instant.now().plusSeconds(60))
+    SecurityQueries.all.foreach { q =>
+      val result = await(q.execute(window.copy(err = Some(true)), Json.obj(), Bucket.OneMinute, settings, pool))
+      assertEquals(result.shape.name, q.shape.name, s"${q.id} returned the wrong shape")
+    }
+    val total  = await(SecurityQueries.EventsTotal.execute(window.copy(err = Some(true)), Json.obj(), Bucket.OneMinute, settings, pool))
+    assertEquals((total.data \ "value").as[Long], 4L)
+  }
+
+  test("the waf queries can be asked about one api, and about one apikey") {
+    val window = Filters(Instant.now().minusSeconds(3600), Instant.now().plusSeconds(60))
+    def rules(filters: Filters): Seq[String] =
+      (await(SecurityQueries.WafTopRules.execute(filters, Json.obj(), Bucket.OneMinute, settings, pool)).data \ "items")
+        .as[Seq[JsObject]]
+        .map(i => (i \ "key").as[String])
+    assertEquals(rules(window.copy(apiId = Some("api_1"))), Seq("949110"))
+    assertEquals(rules(window.copy(apikeyId = Some("client-1"))), Seq("949110"))
+    assertEquals(rules(window.copy(apikeyId = Some("client-2"))), Seq.empty)
   }
 
   // -----------------------------------------------------------------------------------------------

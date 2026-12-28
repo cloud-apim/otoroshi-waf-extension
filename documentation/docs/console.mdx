@@ -163,6 +163,9 @@ all directly comparable.
 Period, route, api, apikey, group and tenant apply to these queries exactly as they do to gateway
 traffic, because the tables declare the same column contract Otoroshi's own analytics use.
 
+"Errors only" is the exception: it is about gateway calls that failed, which these tables know nothing
+of, so it is ignored here.
+
 ## Where the rows live
 
 Two tables, alongside Otoroshi's own:
