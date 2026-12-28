@@ -154,7 +154,7 @@ POST /extensions/cloud-apim/extensions/waf/tuning/_apply
 | Response | When |
 |---|---|
 | `200` | Written. The body carries the ruleset it went to and the preview it was verified against |
-| `400` | It does not compile, or it does not stop the rule firing |
+| `400` | It is not one of the exclusions `_propose` gives for this match, or it does not stop the rule firing |
 | `409` + `needs_force` | The match could not be reproduced, or known attacks stop being caught |
 
 ## Learning endpoints

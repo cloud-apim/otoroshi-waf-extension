@@ -102,6 +102,10 @@ final case class CloudApimSecuritySuiteGlobalRule(
   lazy val readsRouteJson: Boolean = targets.exists(_.path.isDefined)
   def matches(routeJson: JsValue, resolve: String => String)(using env: Env): Boolean =
     targets.forall(_.matches(routeJson, resolve))
+
+  /** Whether some request can match on this route: what a target makes of the request is not known here. */
+  def mayMatch(routeJson: JsValue, resolve: String => String)(using env: Env): Boolean =
+    targets.filter(_.routeOnly).forall(_.matches(routeJson, resolve))
 }
 
 object CloudApimSecuritySuiteGlobalRule {
@@ -164,6 +168,18 @@ final case class CloudApimSecuritySuiteGlobalPresetConfig(
     val routeJson = if (readsRouteJson) route.json else JsNull
     liveRules.filter(_.matches(routeJson, resolve))
   }
+
+  /**
+   * Every live rule that can decide for this route, in table order, whatever the request is: those that
+   * read it, which may match or not, down to the first one that always does.
+   */
+  def contenders(route: NgRoute, resolve: String => String)(using env: Env): Seq[CloudApimSecuritySuiteGlobalRule] =
+    if (standsDownOn(route)) Seq.empty
+    else {
+      val routeJson       = if (readsRouteJson) route.json else JsNull
+      val (reading, rest) = liveRules.filter(_.mayMatch(routeJson, resolve)).span(!_.routeOnly)
+      reading ++ rest.headOption
+    }
 
   /** Whether the table stands down on this route because it already carries the fabric. */
   def standsDownOn(route: NgRoute): Boolean =

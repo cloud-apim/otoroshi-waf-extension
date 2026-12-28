@@ -181,6 +181,40 @@ class ThreatStudioApiIT extends munit.FunSuite {
     assertEquals(claims(workspace(superKey, "ws_a")), Set(routeId("studio-api-a1")))
   }
 
+  test("a selector that reads the request reaches every route it does not rule out") {
+    def reads(expression: String, value: String): JsValue = Json.obj("expression" -> expression, "value" -> value)
+    val anything = reads("${req.path}", "IsDefined()")
+    // reads as the route of the caller with no request in flight, and as the method of any request
+    val fallback = reads("${req.method || route.id}", s"ContainedIn(${routeId("studio-api-a1")}, GET, POST)")
+    Seq(anything, fallback).foreach { selector =>
+      val body   = Json.obj("targets" -> Json.arr(selector))
+      val taking = send(teamA, "PUT", "/workspaces/ws_a/scope", body)
+      assertEquals(taking.status, 403, taking.body)
+      val seen   = send(teamA, "POST", "/workspaces/ws_a/scope/_preview", body)
+      assertEquals((seen.json \ "allowed").as[Boolean], false, seen.body)
+      val fresh  = send(teamA, "POST", "/workspaces", body ++ Json.obj("name" -> "opt out", "skip" -> true, "position" -> 0))
+      assertEquals(fresh.status, 403, fresh.body)
+      // narrowed to the routes of the team by another target, it is the team's
+      val within = send(teamA, "PUT", "/workspaces/ws_a/scope", Json.obj("targets" -> Json.arr(target("studio-api-a"), selector)))
+      assertEquals(within.status, 200, within.body)
+      assert(permissions(workspace(teamA, "ws_a")).contains("config:write"))
+      resetTable()
+    }
+  }
+
+  test("a rule that reads the request is written by who may write what it can take, those below it by who may write theirs") {
+    val body = Json.obj("id" -> "ws_reads", "name" -> "reads", "position" -> 0, "targets" -> Json.arr(Json.obj("expression" -> "${req.path}", "value" -> "StartsWith(/admin)")))
+    val made = send(superKey, "POST", "/workspaces", body)
+    assertEquals(made.status, 201, made.body)
+    assert(!permissions(workspace(teamA, "ws_reads")).contains("config:write"))
+    assertEquals(send(teamA, "PATCH", "/workspaces/ws_reads/preset", Json.obj("fail2ban" -> true)).status, 403)
+    assertEquals(send(teamA, "DELETE", "/workspaces/ws_reads", JsNull).status, 403)
+    assertEquals(send(teamA, "POST", "/workspaces/ws_reads/_move", Json.obj("to" -> 3)).status, 403)
+    assertEquals(send(teamA, "PATCH", "/workspaces/ws_a/preset", Json.obj("fail2ban" -> true)).status, 200)
+    assertEquals(send(teamA, "PATCH", "/workspaces/ws_mixed/preset", Json.obj("fail2ban" -> true)).status, 403)
+    assertEquals(send(superKey, "DELETE", "/workspaces/ws_reads", JsNull).status, 204)
+  }
+
   test("a target that selects on nothing is refused rather than read as matching nothing") {
     val res = send(tenantAdmin, "PUT", "/workspaces/ws_a/scope", Json.obj("targets" -> Json.arr(Json.obj("value" -> "Contains(x)"))))
     assertEquals(res.status, 400, res.body)

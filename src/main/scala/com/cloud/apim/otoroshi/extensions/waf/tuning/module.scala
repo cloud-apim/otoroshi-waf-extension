@@ -154,8 +154,10 @@ class TuningModule(
     }
 
   private def askWith(json: JsValue, fromSample: Option[TuningSample]): Either[String, Ask] = {
-    val configRef = fromSample.map(_.configRef).orElse((json \ "config_ref").asOpt[String])
-    configRef.flatMap(states.config) match {
+    val named     = (json \ "config_ref").asOpt[String].filter(_.nonEmpty)
+    val configRef = fromSample.map(_.configRef).orElse(named)
+    if (named.isDefined && named != configRef) Left("this sample was recorded on another waf config")
+    else configRef.flatMap(states.config) match {
       case None         => Left("unknown waf config")
       case Some(config) =>
         val ruleId = fromSample.map(_.ruleId).orElse((json \ "rule_id").asOpt[Int])
@@ -260,11 +262,20 @@ class TuningModule(
   private def handleApply(json: JsValue, user: Option[BackOfficeUser]): Future[Result] = ask(json).flatMap {
     case Left(err) => Results.BadRequest(Json.obj("error" -> err)).vfuture
     case Right(a)  =>
-      (json \ "seclang").asOpt[String].map(_.trim).filter(_.nonEmpty) match {
-        case None          => Results.BadRequest(Json.obj("error" -> "no seclang")).vfuture
-        case Some(seclang) =>
-          val kind      = (json \ "kind").asOpt[String].getOrElse("update_target")
-          val placement = Placement.of(kind)
+      val asked    = (json \ "seclang").asOpt[String].map(_.trim).filter(_.nonEmpty)
+      // what is written is one of the exclusions of this match, computed here again, and nothing else: the id
+      // of a generated rule is the only thing that may have changed since it was proposed
+      val proposed = ExclusionBuilder.proposals(a.ruleId, a.target, a.path, ExclusionBuilder.nextId(states.rulesetsFor(a.config).flatMap(_.rules)))
+      (asked, asked.flatMap(s => proposed.find(p => ExclusionBuilder.sameBut(p.seclang, s)))) match {
+        case (None, _)                 => Results.BadRequest(Json.obj("error" -> "no seclang")).vfuture
+        case (_, None)                 =>
+          Results
+            .BadRequest(Json.obj("error" -> s"this is not one of the exclusions proposed for rule ${a.ruleId} on this match: write a directive of your own in a ruleset"))
+            .vfuture
+        case (Some(_), Some(proposal)) =>
+          val seclang   = proposal.seclang
+          val kind      = proposal.kind
+          val placement = proposal.placement
           val reason    = (json \ "reason").asOpt[String].map(_.trim).getOrElse("")
           val forced    = (json \ "force").asOpt[Boolean].getOrElse(false)
           val preview   = ExclusionPreview.run(

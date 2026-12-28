@@ -251,7 +251,10 @@ class ThreatStudioApi(env: Env, ext: CloudApimWafExtension) {
   private def permissionsOf(rule: CloudApimSecuritySuiteGlobalRule, potential: PostureReport.Table, routes: Seq[NgRoute])(using
       call: ThreatStudioApiRequest
   ): Seq[String] = {
-    val claimed = routes.filter(r => claimedBy(potential, r, rule.id))
+    // a selector that reads the request claims nothing by itself, and may take any route it does not rule out
+    val open    = if (potential.config.routeOnly) Set.empty[String]
+                  else routes.filter(r => PostureReport.contenders(r, potential.config).exists(_.id == rule.id)).map(_.id).toSet
+    val claimed = routes.filter(r => claimedBy(potential, r, rule.id) || open.contains(r.id))
     val writes  = if (claimed.isEmpty) tenantAdmin else claimed.forall(writable)
     if (writes) writePermissions else readPermissions
   }
@@ -275,8 +278,10 @@ class ThreatStudioApi(env: Env, ext: CloudApimWafExtension) {
    * or protection would change once the table applies (a change to a disabled table is still a
    * change to what it will do), and the ones the edited rules claim, before or after.
    *
-   * Resolved with no request in flight, like everything the studio shows: for a table whose
-   * selectors read the request, this is the same approximation the page already warns about.
+   * That much is resolved with no request in flight, like everything the studio shows. It is not enough
+   * for a table whose selectors read the request: a rule that claims nothing then takes routes once there
+   * is traffic. So every route a request can lead to other rules on, or to rules that read differently, is
+   * reached too: a selector counts for what it does not rule out, not for what it seems to say.
    */
   private def reached(before: Stored, after: Stored, routes: Seq[NgRoute]): Seq[NgRoute] = {
     val bNow   = before.resolve(routes)
@@ -285,8 +290,19 @@ class ThreatStudioApi(env: Env, ext: CloudApimWafExtension) {
     val aLater = after.potential(routes, aNow)
     val edited = editedRules(before, after)
     val claims = routes.filter(r => edited.exists(id => claimedBy(bLater, r, id) || claimedBy(aLater, r, id)))
-    (governanceChanged(bNow, aNow, routes) ++ governanceChanged(bLater, aLater, routes) ++ claims).distinctBy(_.id)
+    (governanceChanged(bNow, aNow, routes) ++ governanceChanged(bLater, aLater, routes) ++ claims ++ open(before, after, routes)).distinctBy(_.id)
   }
+
+  /** The routes a change reaches through the selectors that read the request. */
+  private def open(before: Stored, after: Stored, routes: Seq[NgRoute]): Seq[NgRoute] =
+    if (before.config.routeOnly && after.config.routeOnly) Seq.empty
+    else
+      routes.filter { r =>
+        def contenders(s: Stored) = PostureReport.contenders(r, s.config).map(CloudApimSecuritySuiteGlobalRule.format.writes)
+        val b                     = contenders(before)
+        val a                     = contenders(after)
+        b != a || (before.live != after.live && b.nonEmpty)
+      }
 
   /** Why the caller may not write this change, if it may not. */
   private def refusal(before: Stored, after: Stored, routes: Seq[NgRoute])(using call: ThreatStudioApiRequest): Option[String] =
@@ -297,7 +313,8 @@ class ThreatStudioApi(env: Env, ext: CloudApimWafExtension) {
         Option.when(!tenantAdmin)("this change reaches no route yet, so it needs an admin of the tenant")
       } else {
         val denied = concerned.count(r => !writable(r))
-        Option.when(denied > 0)(s"this change would alter the protection of $denied route(s) you cannot write")
+        val why    = if (before.config.routeOnly && after.config.routeOnly) "" else ", counting those a selector that reads the request may take"
+        Option.when(denied > 0)(s"this change would alter the protection of $denied route(s) you cannot write$why")
       }
     }
 
@@ -892,8 +909,31 @@ class ThreatStudioApi(env: Env, ext: CloudApimWafExtension) {
   private def mirrored(route: AdminExtensionBackofficeAuthRoute): AdminExtensionAdminApiRoute =
     this.route(route.method, "", wantsBody = route.wantsBody, absolute = Some(s"/api${route.path}")) {
       if (person.isEmpty && !tenantAdmin) throw forbidden("the routes of the whole gateway need an admin of the tenant")
-      delegate(route, call.body)
+      checkConfig(route).flatMap(_ => delegate(route, call.body))
     }
+
+  // what tuning and learning write for a configuration, by the end of their paths
+  private val configWrites = Set("tuning/_apply", "learning/_start", "learning/_stop", "learning/_discard", "learning/_apply")
+  private val configReads  = Set("tuning/_propose", "tuning/_preview", "learning/_report")
+
+  /** An admin of a tenant is not one of the others: the configuration a call is about has to be theirs to read, or to write. */
+  private def checkConfig(route: AdminExtensionBackofficeAuthRoute)(using call: ThreatStudioApiRequest): Future[Unit] = {
+    val action = route.path.stripPrefix(modulePrefix)
+    if (person.isDefined || !(configWrites ++ configReads).contains(action)) ().vfuture
+    else {
+      val form = call.form
+      form.select("sample_id").asOpt[String].fold(Option.empty[String].vfuture)(id => ext.tuning.store.sample(id).map(_.map(_.configRef))).flatMap { of =>
+        val refs = (of.toSeq ++ form.select("config_ref").asOpt[String].filter(_.nonEmpty)).distinct
+        Future.sequence(refs.map(ref => if (configWrites.contains(action)) writableConfig(ref) else readableConfig(ref))).map(_ => ())
+      }
+    }
+  }
+
+  private def readableConfig(ref: String)(using call: ThreatStudioApiRequest): Future[JsObject] =
+    entitiesOf(WafConfigs).get(ref).map(_.getOrElse(throw notFound(s"no such ${WafConfigs.plural} '$ref'")))
+
+  private def writableConfig(ref: String)(using call: ThreatStudioApiRequest): Future[JsObject] =
+    readableConfig(ref).map(config => if (call.canUserWriteJson(config)) config else throw forbidden(s"you cannot write the waf-config '$ref'"))
 
   /////////////////////////////////////////////////////////////////////////////////////////////////
   // the entities of a workspace
@@ -907,6 +947,7 @@ class ThreatStudioApi(env: Env, ext: CloudApimWafExtension) {
   private def kindOf(name: String): StudioKind =
     StudioKind.of(name).filter(_.referenceable).getOrElse(throw notFound(s"'$name' is not something a workspace has"))
 
+  private val WafConfigs         = StudioKind.of("waf-configs").get
   private val Rulesets           = StudioKind.of("waf-rulesets").get
   private val ChallengeProviders = StudioKind.of("challenge-providers").get
 
@@ -985,10 +1026,10 @@ class ThreatStudioApi(env: Env, ext: CloudApimWafExtension) {
     )
   }
 
-  /** What a workspace sees of an entity: for a person, whatever their rights let them read. */
+  /** What a workspace sees of an entity, among what the caller may read: for a person, all of that. */
   private def sees(g: EntityGraph, ws: String, kind: StudioKind, id: String)(using call: ThreatStudioApiRequest): Boolean =
-    if (person.isDefined) kind.referenceable && g.kindOf(id).contains(kind) && g.entity(id).exists(e => call.canUserReadJson(e))
-    else g.visible(ws, kind, id)
+    kind.referenceable && g.kindOf(id).contains(kind) && g.entity(id).exists(e => call.canUserReadJson(e)) &&
+    (person.isDefined || g.visible(ws, kind, id))
 
   /** Whether a workspace changes an entity it sees: a person, when their rights let them write it. */
   private def changes(g: EntityGraph, ws: String, id: String)(using call: ThreatStudioApiRequest): Boolean =
@@ -1119,8 +1160,6 @@ class ThreatStudioApi(env: Env, ext: CloudApimWafExtension) {
   // tuning, learning and compilation, on what the workspace may change
   // ---------------------------------------------------------------------------------------------
 
-  private val WafConfigs = StudioKind.of("waf-configs").get
-
   private def delegateJson(route: AdminExtensionBackofficeAuthRoute, body: JsValue)(using call: ThreatStudioApiRequest): Future[(Int, JsValue)] =
     delegate(route, body).flatMap { result =>
       result.body.consumeData.map(bytes => (result.header.status, Try(Json.parse(bytes.utf8String)).getOrElse(JsNull)))
@@ -1145,10 +1184,22 @@ class ThreatStudioApi(env: Env, ext: CloudApimWafExtension) {
         }
     }
 
-  private def configRefOf(form: JsObject, sample: Option[JsObject]): String =
-    form.select("config_ref").asOpt[String].filter(_.nonEmpty)
-      .orElse(sample.flatMap(s => (s \ "config_ref").asOpt[String]))
-      .getOrElse(throw badRequest("'config_ref' is required"))
+  /** The configuration a call is about: a sample is one of the configuration it was recorded on, and of no other. */
+  private def configRefOf(form: JsObject, sample: Option[JsObject]): String = {
+    val named    = form.select("config_ref").asOpt[String].filter(_.nonEmpty)
+    val recorded = sample.flatMap(s => (s \ "config_ref").asOpt[String])
+    if (named.isDefined && recorded.isDefined && named != recorded) throw badRequest("this sample was recorded on another waf config")
+    named.orElse(recorded).getOrElse(throw badRequest("'config_ref' is required"))
+  }
+
+  /**
+   * What changes a configuration changes what runs on the routes of the workspace: it takes the right to
+   * write the one, as writing the entity does, and the others.
+   */
+  private def requireConfigWrite(sc: Scope, ref: String)(using call: ThreatStudioApiRequest): Future[Unit] = {
+    if (!canRespond(sc)) throw forbidden("changing the waf config of a workspace needs the right to write every route it claims")
+    writableConfig(ref).map(_ => ())
+  }
 
   /** What tuning and learning write for a config of the workspace is the workspace's too. */
   private def markManagedRulesets(sc: Scope, configRef: String)(using call: ThreatStudioApiRequest): Future[Unit] =
@@ -1170,6 +1221,7 @@ class ThreatStudioApi(env: Env, ext: CloudApimWafExtension) {
       ref     = configRefOf(form, sample)
       _       = if (action == "_apply") { if (!changes(g, sc.rule.id, ref)) throw conflict("this waf config is shared: copy it into the workspace to tune it", Json.obj("shared_entity" -> ref)) }
                 else if (!sees(g, sc.rule.id, WafConfigs, ref)) throw notFound(s"no such waf-configs '$ref'")
+      _      <- if (action == "_apply") requireConfigWrite(sc, ref) else ().vfuture
       result <- delegate(moduleRoute("POST", s"tuning/$action"), form ++ Json.obj("config_ref" -> ref))
       _      <- if (action == "_apply" && result.header.status < 300 && g.owns(sc.rule.id, ref)) markManagedRulesets(sc, ref) else ().vfuture
     } yield result
@@ -1180,6 +1232,7 @@ class ThreatStudioApi(env: Env, ext: CloudApimWafExtension) {
       ref     = configRefOf(form, None)
       // a window counts every route the config runs on: a config shared with others would report on them
       _       = if (!changes(g, sc.rule.id, ref)) throw conflict("this waf config is shared: copy it into the workspace to learn on it", Json.obj("shared_entity" -> ref))
+      _      <- if (action == "_report") readableConfig(ref) else requireConfigWrite(sc, ref)
       result <- delegate(moduleRoute("POST", s"learning/$action"), form ++ Json.obj("config_ref" -> ref))
       _      <- if (action == "_apply" && result.header.status < 300 && g.owns(sc.rule.id, ref)) markManagedRulesets(sc, ref) else ().vfuture
     } yield result

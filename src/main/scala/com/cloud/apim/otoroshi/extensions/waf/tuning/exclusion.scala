@@ -88,6 +88,12 @@ object ExclusionBuilder {
 
   private val idPattern = """\bid\s*:\s*'?(\d+)'?""".r
 
+  private val generatedId = """"id:\d+,""".r
+
+  /** Whether two exclusions are the same but for the id of the rule that carries them. */
+  def sameBut(a: String, b: String): Boolean =
+    generatedId.replaceFirstIn(a, "\"id:0,") == generatedId.replaceFirstIn(b, "\"id:0,")
+
   /** The next free id in the generated band, given everything the destination already contains. */
   def nextId(existing: Seq[String]): Int = {
     val used = existing.flatMap(rule => idPattern.findAllMatchIn(rule).map(_.group(1).toInt))

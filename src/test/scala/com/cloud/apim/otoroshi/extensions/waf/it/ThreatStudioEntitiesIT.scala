@@ -2,6 +2,7 @@ package com.cloud.apim.otoroshi.extensions.waf.it
 
 import com.cloud.apim.otoroshi.extensions.waf.it.StudioApiClient.*
 import com.cloud.apim.otoroshi.extensions.waf.studio.ThreatStudio
+import com.cloud.apim.otoroshi.extensions.waf.tuning.{MatchedTarget, TuningSample}
 import otoroshi.next.models.NgRoute
 import otoroshi_plugins.com.cloud.apim.otoroshi.extensions.waf.CloudApimWafExtension
 import otoroshi_plugins.com.cloud.apim.otoroshi.extensions.waf.plugins.*
@@ -29,7 +30,10 @@ class ThreatStudioEntitiesIT extends munit.FunSuite {
 
   private val teamA       = Key("studio-entities-team-a")
   private val teamB       = Key("studio-entities-team-b")
+  private val readerA     = Key("studio-entities-reader-a")
   private val tenantAdmin = Key("studio-entities-tenant-admin")
+  // an admin of a tenant the configurations of this suite are not in
+  private val elsewhere   = Key("studio-entities-elsewhere")
 
   private val sharedConfig = "waf-config_studio-entities-shared"
 
@@ -51,7 +55,9 @@ class ThreatStudioEntitiesIT extends munit.FunSuite {
     Gateway.theTable.acquire()
     createKey(teamA, teamRights("team-a"))
     createKey(teamB, teamRights("team-b"))
+    createKey(readerA, teamRights("team-a", write = false))
     createKey(tenantAdmin, tenantAdminRights)
+    createKey(elsewhere, Json.arr(Json.obj("tenant" -> "elsewhere:rw", "teams" -> Json.arr("*:rw"))))
     backend = new TestBackend()(using Gateway.system, Gateway.mat, Gateway.ec)
     routes = Seq(
       Gateway.createRoute("entities-a1", backend.port, Seq.empty, tags = Seq("entities-a"), location = of("team-a")),
@@ -83,7 +89,7 @@ class ThreatStudioEntitiesIT extends munit.FunSuite {
       }
       Gateway.deleteWafConfig(sharedConfig)
       routes.foreach(Gateway.deleteRoute)
-      Seq(teamA, teamB, tenantAdmin).foreach(deleteKey)
+      Seq(teamA, teamB, readerA, tenantAdmin, elsewhere).foreach(deleteKey)
       if (backend != null) backend.stop()
     } finally Gateway.theTable.release()
   }
@@ -283,5 +289,82 @@ class ThreatStudioEntitiesIT extends munit.FunSuite {
     }
     assert(running().contains(own), "the window never started")
     assert(send(teamA, "POST", "/workspaces/ws_ea/learning/_discard", Json.obj("config_ref" -> own)).status < 300)
+  }
+
+  test("tuning and learning take the right to write the configuration, and write what was proposed for it") {
+    val ext   = Gateway.instance.env.adminExtensions.extension[CloudApimWafExtension].get
+    val fires = """SecRule ARGS "@rx (?i)(select|union)" "id:7100,phase:1,deny,status:403,log,msg:'sqli-ish',logdata:'Matched Data: %{TX.0} found within %{MATCHED_VAR_NAME}: %{MATCHED_VAR}'""""
+    val own   = (create(teamA, "ws_ea", "waf-configs", config ++ Json.obj("rules" -> Json.arr("SecRuleEngine On", fires))) \ "id").as[String]
+    assertEquals(send(teamA, "PATCH", "/workspaces/ws_ea/preset", Json.obj("waf_config" -> own)).status, 200)
+    Await.result(ext.syncStates(), 30.seconds)
+
+    // a match of a route of the workspace, on its own configuration, and one on the shared one
+    def sample(configRef: String) = {
+      val id = s"sample_${java.util.UUID.randomUUID()}"
+      ext.tuning.store.record(
+        TuningSample(
+          id = id,
+          at = System.currentTimeMillis(),
+          configRef = configRef,
+          routeId = Some(routes.head.id),
+          routeName = Some(routes.head.name),
+          ruleId = 7100,
+          msg = None,
+          phase = 1,
+          target = MatchedTarget.parse("ARGS:comment"),
+          matchedValue = Some("select a plan"),
+          method = "GET",
+          path = "/api/posts",
+          blocked = true
+        )
+      )
+      id
+    }
+    val (mine, shared) = (sample(own), sample(sharedConfig))
+    val module         = "/api/extensions/cloud-apim/extensions/waf"
+    val before         = stored("waf-configs", own)
+    val off            = Json.obj("config_ref" -> own, "rule_id" -> 7100, "seclang" -> "SecRuleEngine Off", "force" -> true)
+
+    // neither a reader of the team, nor another team, nor another tenant
+    Seq(readerA -> 403, teamB -> 404).foreach { case (key, status) =>
+      assertEquals(send(key, "POST", "/workspaces/ws_ea/tuning/_apply", off).status, if (key == teamB) 403 else status, key.id)
+      Seq("_start", "_stop", "_discard", "_apply").foreach { action =>
+        assertEquals(send(key, "POST", s"/workspaces/ws_ea/learning/$action", Json.obj("config_ref" -> own)).status, 403, s"${key.id} $action")
+      }
+    }
+    assertEquals(send(readerA, "POST", "/workspaces/ws_ea/tuning/_propose", Json.obj("sample_id" -> mine)).status, 200, "a reader reads")
+    assertEquals(send(teamB, "POST", "/workspaces/ws_ea/tuning/_propose", Json.obj("config_ref" -> own, "rule_id" -> 7100)).status, 404)
+    Seq("tuning/_apply", "tuning/_propose", "learning/_start", "learning/_report").foreach { path =>
+      val res = send(elsewhere, "POST", s"$module/$path", off, "Otoroshi-Tenant" -> "elsewhere")
+      assertEquals(res.status, 404, s"$path ${res.body}")
+    }
+    val throughSample = send(elsewhere, "POST", s"$module/tuning/_apply", Json.obj("sample_id" -> mine, "seclang" -> "SecRuleRemoveById 7100"), "Otoroshi-Tenant" -> "elsewhere")
+    assertEquals(throughSample.status, 404, throughSample.body)
+
+    // a sample is one of the configuration it was recorded on
+    val crossed = send(teamA, "POST", "/workspaces/ws_ea/tuning/_apply", Json.obj("config_ref" -> own, "sample_id" -> shared, "seclang" -> "SecRuleRemoveById 7100", "force" -> true))
+    assertEquals(crossed.status, 400, crossed.body)
+    val crossedAsAdmin = send(superKey, "POST", s"$module/tuning/_apply", Json.obj("config_ref" -> own, "sample_id" -> shared, "seclang" -> "SecRuleRemoveById 7100", "force" -> true))
+    assertEquals(crossedAsAdmin.status, 400, crossedAsAdmin.body)
+
+    // only what was proposed is written
+    val free = send(teamA, "POST", "/workspaces/ws_ea/tuning/_apply", off)
+    assertEquals(free.status, 400, free.body)
+    assert(free.body.contains("not one of the exclusions proposed"), free.body)
+    assertEquals(stored("waf-configs", own), before)
+
+    val proposals = send(teamA, "POST", "/workspaces/ws_ea/tuning/_propose", Json.obj("sample_id" -> mine, "config_ref" -> own))
+    assertEquals(proposals.status, 200, proposals.body)
+    val chosen    = (proposals.json \ "proposals").as[Seq[JsObject]].head
+    val applied   = send(
+      teamA,
+      "POST",
+      "/workspaces/ws_ea/tuning/_apply",
+      // the id a generated rule was proposed with may have been taken since
+      Json.obj("sample_id" -> mine, "config_ref" -> own, "seclang" -> (chosen \ "seclang").as[String].replaceFirst("id:\\d+", "id:59998"), "force" -> true)
+    )
+    assertEquals(applied.status, 200, applied.body)
+    val written   = (stored("waf-configs", own) \ "rulesets").as[Seq[String]].map(id => stored("waf-rulesets", id))
+    assertEquals(written.flatMap(rs => (rs \ "rules").as[Seq[String]]).count(_.contains((chosen \ "seclang").as[String])), 1, written)
   }
 }
