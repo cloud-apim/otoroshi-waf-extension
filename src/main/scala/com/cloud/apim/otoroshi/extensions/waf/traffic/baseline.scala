@@ -1,6 +1,6 @@
 package com.cloud.apim.otoroshi.extensions.waf.traffic
 
-import scala.collection.concurrent.TrieMap
+import play.api.Logger
 
 /**
  * How a traffic baseline is learned and judged (BEH-4).
@@ -41,39 +41,48 @@ private[traffic] final class KeyTraffic(var bucket: Long) {
  * normal traffic, so a ratio to the baseline means the same on one node as on twelve. Floors are
  * per node too, which the documentation says.
  *
- * The number of keys is bounded: past `maxKeys`, new keys are not tracked until idle ones are swept.
+ * The number of keys is bounded, see [[BoundedTable]]. The addresses have a table of their own: there
+ * is no end to them, and they must not push out the routes, the api keys and the networks.
  */
-final class TrafficBaselines(maxKeys: Int = 200000) {
+final class TrafficBaselines(
+    maxKeys: Int = 200000,
+    what: String = "traffic baselines",
+    setting: String = "security.traffic.max-keys",
+    logger: Logger = Logger("cloud-apim-waf-traffic")
+) {
 
-  private val keys = new TrieMap[String, KeyTraffic]()
+  private val named     = new BoundedTable[KeyTraffic](maxKeys, what, setting, logger)
+  private val addresses = new BoundedTable[KeyTraffic](maxKeys, s"$what of addresses", setting, logger)
 
-  def size: Int = keys.size
+  def size: Int = named.size + addresses.size
 
   /**
    * Counts one request for `key` at `now`, and says where its traffic stands.
    *
    * `floor` is the least a bucket must carry to be a surge, whatever the baseline: ten requests
    * against a baseline of one is a factor of ten and nobody's attack. `ceiling` is what a bucket
-   * may carry during warm-up: past it, it is a surge already, and is not learned either.
+   * may carry during warm-up: past it, it is a surge already, and is not learned either. `address`
+   * says the key is one a caller chooses, by changing address.
    */
-  def observe(key: String, now: Long, settings: TrafficSettings, floor: Double, ceiling: Double = Double.MaxValue): Option[TrafficReading] = {
+  def observe(
+      key: String,
+      now: Long,
+      settings: TrafficSettings,
+      floor: Double,
+      ceiling: Double = Double.MaxValue,
+      address: Boolean = false
+  ): TrafficReading = {
     val bucket = now / settings.bucketMillis
-    val kt     = keys.get(key) match {
-      case Some(existing)                => Some(existing)
-      case None if keys.size >= maxKeys  => None
-      case None                          => Some(keys.getOrElseUpdate(key, new KeyTraffic(bucket)))
-    }
-    kt.map { t =>
-      t.synchronized {
-        if (bucket != t.bucket) roll(t, bucket, settings, floor)
-        t.count += 1
-        t.lastSeen = now
-        val threshold =
-          if (t.learned >= settings.warmupBuckets) math.max(t.baseline * settings.surgeFactor, floor) else ceiling
-        val reading   = TrafficReading(t.count, t.baseline, threshold, t.learned)
-        if (reading.surging) t.surged = true
-        reading
-      }
+    val t      = (if (address) addresses else named).getOrCreate(key)(new KeyTraffic(bucket))
+    t.synchronized {
+      if (bucket != t.bucket) roll(t, bucket, settings, floor)
+      t.count += 1
+      t.lastSeen = now
+      val threshold =
+        if (t.learned >= settings.warmupBuckets) math.max(t.baseline * settings.surgeFactor, floor) else ceiling
+      val reading   = TrafficReading(t.count, t.baseline, threshold, t.learned)
+      if (reading.surging) t.surged = true
+      reading
     }
   }
 
@@ -95,9 +104,6 @@ final class TrafficBaselines(maxKeys: Int = 200000) {
   }
 
   /** Forgets keys not seen for `idleMillis`. */
-  def sweep(now: Long, idleMillis: Long): Int = {
-    val idle = keys.collect { case (k, t) if now - t.lastSeen > idleMillis => k }.toSeq
-    idle.foreach(keys.remove)
-    idle.size
-  }
+  def sweep(now: Long, idleMillis: Long): Int =
+    named.forget(now - _.lastSeen > idleMillis) + addresses.forget(now - _.lastSeen > idleMillis)
 }

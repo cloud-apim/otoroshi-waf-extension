@@ -27,7 +27,6 @@ trait SharedStateStore {
   // BEH-2: which objects a consumer has already read in a window. True when the member is new
   def sadd(key: String, member: String): Future[Boolean]
   def sismember(key: String, member: String): Future[Boolean]
-  def srem(key: String, member: String): Future[Unit]
 }
 
 /** Production implementation, over whichever RedisLike the module resolved. */
@@ -63,8 +62,6 @@ class RedisSharedStateStore(redis: () => RedisLike)(using ec: ExecutionContext) 
     }
 
   override def sismember(key: String, member: String): Future[Boolean] = redis().sismember(key, member)
-
-  override def srem(key: String, member: String): Future[Unit] = redis().srem(key, member).map(_ => ())
 }
 
 /**
@@ -114,9 +111,9 @@ class InMemorySharedStateStore extends SharedStateStore {
     (if (alive(key)) values.get(key) else None).vfuture
 
   override def incrBy(key: String, by: Long): Future[Long] = {
-    val next = (if (alive(key)) values.get(key).flatMap(_.toLongOption).getOrElse(0L) else 0L) + by
-    values.put(key, next.toString)
-    next.vfuture
+    alive(key)
+    // in one step, as redis does
+    values.updateWith(key)(current => Some((current.flatMap(_.toLongOption).getOrElse(0L) + by).toString)).get.toLong.vfuture
   }
 
   override def pexpire(key: String, millis: Long): Future[Unit] = {
@@ -136,9 +133,4 @@ class InMemorySharedStateStore extends SharedStateStore {
 
   override def sismember(key: String, member: String): Future[Boolean] =
     (alive(key) && sets.get(key).exists(_.contains(member))).vfuture
-
-  override def srem(key: String, member: String): Future[Unit] = {
-    sets.get(key).foreach(_.remove(member))
-    ().vfuture
-  }
 }

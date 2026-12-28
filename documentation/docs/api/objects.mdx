@@ -13,7 +13,7 @@ database. A scraper that keeps under your rate limit and reads the whole catalog
 the same story told slower: a rate limit counts requests, and what leaves is objects.
 
 The **Object guard** (`CloudApimObjectGuard`) counts objects, per consumer and per kind of object.
-A consumer is its api key, else its user, else its address.
+A consumer is its api key, else its user, else its address: for IPv6, its whole /64.
 
 ## What an object is
 
@@ -29,6 +29,9 @@ the object (`/pets/{petId}`); otherwise from the path alone:
 
 Declared paths are tried first, then the contract, then detection. Preflight requests are never
 objects.
+
+The path is read the way a backend reads it: decoded, without its `.` and `..` segments, repeated
+slashes or `;` parameters. `/api/orders/%34%32` and `/api/orders/./42` are both order 42.
 
 ```json
 {
@@ -63,7 +66,8 @@ The patterns are counted on each node, in memory, like the traffic guard: no rou
 request, and a consumer spread over nodes shows each of them the same proportions. A walk is seen
 on identifiers a few apart, which covers a consumer spread over a few nodes but not over twelve.
 Each consumer and kind keeps a few kilobytes of hashes, not identifiers; at most
-`security.objects.max-keys` (20 000) are tracked, and those idle for an hour are forgotten.
+`security.objects.max-keys` (20 000) are tracked. Past that the ones seen the least make room for the
+new ones, which the logs say, and those idle for an hour are forgotten.
 :::
 
 A consumer that legitimately reads new records as they are created, one id after another, looks

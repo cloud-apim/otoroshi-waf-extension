@@ -1,8 +1,8 @@
 package com.cloud.apim.otoroshi.extensions.waf.objects
 
-import com.cloud.apim.otoroshi.extensions.waf.traffic.{TrafficBaselines, TrafficReading, TrafficSettings}
+import com.cloud.apim.otoroshi.extensions.waf.traffic.{BoundedTable, TrafficBaselines, TrafficReading, TrafficSettings}
+import play.api.Logger
 
-import scala.collection.concurrent.TrieMap
 import scala.util.hashing.MurmurHash3
 
 /**
@@ -65,46 +65,42 @@ private[objects] final class ObjectWatch {
  *
  * Per node, like the traffic baselines and for the same reasons: nothing here costs a round trip,
  * and a consumer spread over nodes shows each of them the same proportions. Each key keeps a few
- * kilobytes, hashes rather than identifiers, and the number of keys is bounded.
+ * kilobytes, hashes rather than identifiers, and the number of keys is bounded, see [[BoundedTable]].
  */
 final class ObjectWatches(maxKeys: Int = 20000) {
 
-  private val keys      = new TrieMap[String, ObjectWatch]()
-  private val baselines = new TrafficBaselines(maxKeys)
+  private val logger    = Logger("cloud-apim-waf-objects")
+  private val setting   = "security.objects.max-keys"
+  private val keys      = new BoundedTable[ObjectWatch](maxKeys, "consumers and kinds of object", setting, logger)
+  private val baselines = new TrafficBaselines(maxKeys, "paces of new objects", setting, logger)
 
   def size: Int = keys.size
 
-  private def watch(key: String): Option[ObjectWatch] = keys.get(key) match {
-    case Some(existing)               => Some(existing)
-    case None if keys.size >= maxKeys => None
-    case None                         => Some(keys.getOrElseUpdate(key, new ObjectWatch()))
-  }
-
   /** Notes that `key` touched `ref`, and says what that adds up to. */
-  def touch(key: String, ref: ObjectRef, now: Long, settings: ObjectSettings): Option[ObjectSighting] =
-    watch(key).map { w =>
-      val (fresh, walk, enumeration) = w.synchronized {
-        w.lastSeen = now
-        val h     = ObjectWatches.hash(ref.id)
-        val fresh = !ObjectWatches.contains(w.recent, w.recentSize, h)
-        if (fresh) {
-          w.recent(w.recentAt) = h
-          w.recentAt = (w.recentAt + 1) % ObjectWatches.Recent
-          w.recentSize = math.min(w.recentSize + 1, ObjectWatches.Recent)
-        }
-        val walk  = if (fresh) ref.number.flatMap { n =>
-          w.numbers(w.numberAt) = n
-          w.numberTimes(w.numberAt) = now
-          w.numberAt = (w.numberAt + 1) % ObjectWatches.Numbers
-          w.numberSize = math.min(w.numberSize + 1, ObjectWatches.Numbers)
-          ObjectWatches.sequential(w, now, settings)
-        }
-        else None
-        (fresh, walk, ObjectWatches.enumeration(w, now, settings))
+  def touch(key: String, ref: ObjectRef, now: Long, settings: ObjectSettings): ObjectSighting = {
+    val w = keys.getOrCreate(key)(new ObjectWatch())
+    val (fresh, walk, enumeration) = w.synchronized {
+      w.lastSeen = now
+      val h     = ObjectWatches.hash(ref.id)
+      val fresh = !ObjectWatches.contains(w.recent, w.recentSize, h)
+      if (fresh) {
+        w.recent(w.recentAt) = h
+        w.recentAt = (w.recentAt + 1) % ObjectWatches.Recent
+        w.recentSize = math.min(w.recentSize + 1, ObjectWatches.Recent)
       }
-      val surge = if (fresh) baselines.observe(key, now, settings.surge, settings.surgeFloor, settings.warmupCeiling).filter(_.surging) else None
-      ObjectSighting(fresh, surge, walk, enumeration)
+      val walk  = if (fresh) ref.number.flatMap { n =>
+        w.numbers(w.numberAt) = n
+        w.numberTimes(w.numberAt) = now
+        w.numberAt = (w.numberAt + 1) % ObjectWatches.Numbers
+        w.numberSize = math.min(w.numberSize + 1, ObjectWatches.Numbers)
+        ObjectWatches.sequential(w, now, settings)
+      }
+      else None
+      (fresh, walk, ObjectWatches.enumeration(w, now, settings))
     }
+    val surge = Option.when(fresh)(baselines.observe(key, now, settings.surge, settings.surgeFloor, settings.warmupCeiling)).filter(_.surging)
+    ObjectSighting(fresh, surge, walk, enumeration)
+  }
 
   /** Counts what the backend answered for an object `key` touched. */
   def settle(key: String, denied: Boolean, now: Long, settings: ObjectSettings): Unit =
@@ -122,10 +118,8 @@ final class ObjectWatches(maxKeys: Int = 20000) {
 
   /** Forgets keys not seen for `idleMillis`. */
   def sweep(now: Long, idleMillis: Long): Int = {
-    val idle = keys.collect { case (k, w) if now - w.lastSeen > idleMillis => k }.toSeq
-    idle.foreach(keys.remove)
     baselines.sweep(now, idleMillis)
-    idle.size
+    keys.forget(now - _.lastSeen > idleMillis)
   }
 }
 
