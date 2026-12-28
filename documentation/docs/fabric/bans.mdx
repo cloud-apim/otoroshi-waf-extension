@@ -138,8 +138,9 @@ applying to every route at once.
 :::
 
 Entries live in the shared state and reach the other nodes on their next refresh, exactly like bans.
-And exactly like bans, a refresh that fails keeps the stale copy: dropping the allowlist would make
-the fabric *more* aggressive, which is not the direction to fail in.
+Exactly like bans too, an entry or a removal that could not be shared holds on the node it was given
+to, which writes it again at each refresh. And a refresh that fails keeps the stale copy: dropping the
+allowlist would make the fabric *more* aggressive, which is not the direction to fail in.
 
 ## The ledger
 

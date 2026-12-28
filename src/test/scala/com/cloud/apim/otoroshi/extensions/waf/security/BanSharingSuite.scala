@@ -32,6 +32,8 @@ class BanSharingSuite extends munit.FunSuite {
 
   private def node(shared: SharedStateStore, name: String = "a") = new BanStore("bans", shared, name, Logger("test"))
 
+  private def allowlist(shared: SharedStateStore) = new AllowlistStore("allow", shared, Logger("test"))
+
   private val ref   = IdentityRef("ip", "1.2.3.4")
   private val other = IdentityRef("ip", "5.6.7.8")
 
@@ -198,6 +200,75 @@ class BanSharingSuite extends munit.FunSuite {
     assertEquals(await(a.refresh()), 0)
   }
 
+  test("an allowlist entry that could not be shared outlives the refreshes, and is written again until it is") {
+    val shared = new Shared
+    val (a, b) = (allowlist(shared), allowlist(shared))
+    val bans   = new BanStore("bans", shared, "a", Logger("test"), a.check(_: IdentityRef))
+    shared.refusing = true
+    await(a.allow(ref, "partner", "ops@example.com"))
+    assertEquals(await(a.refresh()), 1)
+    assertEquals(await(a.refresh()), 1)
+    assert(!await(bans.ban(ref, 1.hour, "test")).issued, "it still cannot be banned")
+    shared.refusing = false
+    await(a.refresh())
+    await(b.refresh())
+    assertEquals(b.check(ref).map(_.reason), Some("partner"), "and the others get it once the shared state takes it")
+  }
+
+  test("an allowlist entry given while a refresh reads the shared state is not dropped by it") {
+    val shared  = new Shared
+    val a       = allowlist(shared)
+    val answer  = Promise[Unit]()
+    shared.reading = Some(answer)
+    val refresh = a.refresh()
+    await(a.allow(ref, "partner", "ops@example.com"))
+    answer.success(())
+    await(refresh)
+    assert(a.check(ref).isDefined)
+  }
+
+  test("an allowlist entry whose removal could not be shared stays removed, and it is written again") {
+    val shared = new Shared
+    val (a, b) = (allowlist(shared), allowlist(shared))
+    await(a.allow(ref, "partner", "ops@example.com"))
+    await(a.refresh())
+    shared.refusing = true
+    assertEquals(await(a.remove(ref)), false, "the caller is told it did not get there")
+    await(a.refresh())
+    assertEquals(a.check(ref), None)
+    shared.refusing = false
+    await(a.refresh())
+    await(b.refresh())
+    assertEquals(b.check(ref), None)
+  }
+
+  test("a removal that waits does not take away the entry another node gave since") {
+    val shared = new Shared
+    val (a, b) = (allowlist(shared), allowlist(shared))
+    await(a.allow(ref, "first", "ops@example.com"))
+    await(a.refresh())
+    shared.refusing = true
+    await(a.remove(ref))
+    shared.refusing = false
+    Thread.sleep(5L)
+    await(b.allow(ref, "again", "ops@example.com"))
+    await(a.refresh())
+    assertEquals(a.check(ref).map(_.reason), Some("again"))
+    await(b.refresh())
+    assertEquals(b.check(ref).map(_.reason), Some("again"))
+  }
+
+  test("an allowlist entry that ended before it could be shared is forgotten, not written") {
+    val shared = new Shared
+    val a      = allowlist(shared)
+    shared.refusing = true
+    await(a.allow(ref, "while we tune", "ops@example.com", Some(System.currentTimeMillis() + 20L)))
+    Thread.sleep(40L)
+    shared.refusing = false
+    assertEquals(await(a.refresh()), 0)
+    assertEquals(shared.written.get(), 0)
+  }
+
   test("a store that throws instead of failing changes nothing to it") {
     val shared = new Shared {
       override def hset(key: String, field: String, value: String): Future[Unit] =
@@ -208,5 +279,9 @@ class BanSharingSuite extends munit.FunSuite {
     assert(await(a.ban(ref, 1.hour, "test")).issued)
     await(a.refresh())
     assert(a.check(ref).isDefined)
+    val allowed = allowlist(shared)
+    assertEquals(await(allowed.allow(other, "partner", "ops@example.com")).ref, other)
+    await(allowed.refresh())
+    assert(allowed.check(other).isDefined)
   }
 }
