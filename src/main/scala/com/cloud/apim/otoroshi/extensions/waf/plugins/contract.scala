@@ -5,6 +5,8 @@ import com.cloud.apim.otoroshi.extensions.waf.body.{BodyPrefix, BodyReader, Resp
 import com.cloud.apim.otoroshi.extensions.waf.entities.ApiContract
 import com.cloud.apim.otoroshi.extensions.waf.security.*
 import org.apache.pekko.stream.Materializer
+import org.apache.pekko.stream.scaladsl.Source
+import org.apache.pekko.util.ByteString
 import otoroshi.env.Env
 import otoroshi.next.models.NgRoute
 import otoroshi.next.plugins.api.*
@@ -129,15 +131,17 @@ object CloudApimApiContract {
   val ShadowKey: TypedKey[String]       = TypedKey[String]("cloud-apim.waf.api.shadow")
 
   /**
-   * Whether a request carries a body, by what it says about it rather than by its method: a `POST`
-   * with nothing in it has no body to be missing. Over HTTP/2 a body may come with no length, but
-   * then it comes with a type.
+   * The start of the body of a request that does not say it has one, for the operations that take one.
+   *
+   * Only a length says it: over HTTP/2 a body may come with no length and no type, so what arrives is
+   * what tells. A `POST` with nothing in it has no body to be missing.
    */
-  def hasBody(contentLength: Option[String], transferEncoding: Option[String], contentType: Option[String]): Boolean =
-    contentLength.flatMap(_.trim.toLongOption) match {
-      case Some(length) => length > 0L
-      case None         => transferEncoding.exists(_.toLowerCase.contains("chunked")) || contentType.isDefined
-    }
+  def peek(operation: ContractOperation, contentLength: Option[String], body: Source[ByteString, ?])(using
+      ec: ExecutionContext,
+      mat: Materializer
+  ): Future[Option[BodyPrefix]] =
+    if (operation.body.isEmpty || contentLength.flatMap(_.trim.toLongOption).exists(_ > 0L)) None.vfuture
+    else BodyReader.prefix(body, 1L).map(_.some)
 }
 
 /**
@@ -242,24 +246,28 @@ class CloudApimApiContract extends NgRequestTransformer {
             val counted = Option.when(cfg.inventory)(mod.apiInventory.operation(ctx.route.id, contract.id, m.operation.method, m.operation.path, now))
             val touch   = ContractTouch(contract.id, compiled, m, counted)
             ctx.attrs.put(CloudApimApiContract.TouchKey -> touch)
-            val headers    = ctx.request.headers.toSimpleMap.map { case (k, v) => k.toLowerCase -> v }
-            val parameters = compiled.checkParameters(m, ctx.request.queryString, headers, cfg.rejectUnknownQueryParams, ctx.request.cookies.map(c => c.name -> c.value).toMap)
-            compiled.bodyMedia(m, request.contentType, CloudApimApiContract.hasBody(ctx.request.headers.get("Content-Length"), ctx.request.headers.get("Transfer-Encoding"), request.contentType)) match {
-              case Left(violation)   => mismatch(mod, ctx, cfg, compiled, Some(m), parameters :+ violation, None)
-              case Right(None)       => if (parameters.isEmpty) request.rightf else mismatch(mod, ctx, cfg, compiled, Some(m), parameters, None)
-              case Right(Some(media)) =>
-                BodyReader.prefix(request.body, cfg.maxBodyBytes).flatMap { prefix =>
-                  val (bytes, truncated) = RequestBodies.readResponse(prefix, request.headers)
-                  val text               = bytes.utf8String
-                  val body               =
-                    if (truncated) Seq(Violation("body_too_large", "body", s"over ${cfg.maxBodyBytes} bytes, it cannot be checked"))
-                    else compiled.checkBody(media, text)
-                  if (parameters.isEmpty && body.isEmpty) {
-                    if (!truncated && sample(cfg, s"${ctx.route.id}|${m.operation.method} ${m.operation.path}|request", now))
-                      drift(mod, ctx.route.id, touch, media, text, "request", now)
-                    Right(request.copy(body = prefix.resume)).vfuture
-                  } else mismatch(mod, ctx, cfg, compiled, Some(m), parameters ++ body, Some(prefix))
-                }
+            val headers    = ctx.request.headers.toMap.groupMapReduce(_._1.toLowerCase)(_._2)(_ ++ _)
+            val cookies    = ctx.request.cookies.toSeq.groupMap(_.name)(_.value)
+            val parameters = compiled.checkParameters(m, ctx.request.queryString, headers, cfg.rejectUnknownQueryParams, cookies)
+            CloudApimApiContract.peek(m.operation, ctx.request.headers.get("Content-Length"), request.body).flatMap { peeked =>
+              val incoming = peeked.fold(request.body)(_.resume)
+              compiled.bodyMedia(m, request.contentType, peeked.forall(_.size > 0)) match {
+                case Left(violation)   => mismatch(mod, ctx, cfg, compiled, Some(m), parameters :+ violation, peeked)
+                case Right(None)       => if (parameters.isEmpty) request.copy(body = incoming).rightf else mismatch(mod, ctx, cfg, compiled, Some(m), parameters, peeked)
+                case Right(Some(media)) =>
+                  BodyReader.prefix(incoming, cfg.maxBodyBytes).flatMap { prefix =>
+                    val (bytes, truncated) = RequestBodies.readResponse(prefix, request.headers)
+                    val text               = bytes.utf8String
+                    val body               =
+                      if (truncated) Seq(Violation("body_too_large", "body", s"over ${cfg.maxBodyBytes} bytes, it cannot be checked"))
+                      else compiled.checkBody(media, text)
+                    if (parameters.isEmpty && body.isEmpty) {
+                      if (!truncated && sample(cfg, s"${ctx.route.id}|${m.operation.method} ${m.operation.path}|request", now))
+                        drift(mod, ctx.route.id, touch, media, text, "request", now)
+                      Right(request.copy(body = prefix.resume)).vfuture
+                    } else mismatch(mod, ctx, cfg, compiled, Some(m), parameters ++ body, Some(prefix))
+                  }
+              }
             }
         }
     }

@@ -218,8 +218,11 @@ class ContractSuite extends munit.FunSuite {
         """{"name":"X-Point","in":"header","explode":true,"schema":{"type":"object","properties":{"x":{"type":"integer"}}}}"""
       )}""")
     def check(path: String, headers: (String, String)*) =
-      c.checkParameters(c.resolve("GET", path).toOption.flatten.get, Map.empty, headers.toMap, true).map(v => (v.kind, v.where))
+      c.checkParameters(c.resolve("GET", path).toOption.flatten.get, Map.empty, headers.groupMap(_._1)(_._2), true).map(v => (v.kind, v.where))
     assertEquals(check("/a/1,2,3", "x-ids" -> "1, 2", "x-point" -> "x=1,y=2"), Seq.empty)
+    assertEquals(check("/a/1", "x-ids" -> "1", "x-ids" -> "2, 3"), Seq.empty, "a list can be written on several lines")
+    assertEquals(check("/a/1", "x-ids" -> "1", "x-ids" -> "b"), Seq(("invalid_parameter", "header X-Ids")))
+    assertEquals(check("/a/1", "x-point" -> "x=1", "x-point" -> "x=2"), Seq(("invalid_parameter", "header X-Point")))
     assertEquals(check("/a/1,b", "x-ids" -> "1, b", "x-point" -> "x=a"), Seq(("invalid_parameter", "path ids"), ("invalid_parameter", "header X-Ids"), ("invalid_parameter", "header X-Point")))
   }
 
@@ -229,10 +232,71 @@ class ContractSuite extends munit.FunSuite {
         """{"name":"ids","in":"cookie","schema":{"type":"array","items":{"type":"integer"}}}"""
       )}""")
     def check(cookies: (String, String)*) =
-      c.checkParameters(c.resolve("GET", "/a").toOption.flatten.get, Map.empty, Map.empty, true, cookies.toMap).map(v => (v.kind, v.where))
+      c.checkParameters(c.resolve("GET", "/a").toOption.flatten.get, Map.empty, Map.empty, true, cookies.groupMap(_._1)(_._2)).map(v => (v.kind, v.where))
     assertEquals(check("plan" -> "pay%20as%20you%20go", "ids" -> "a", "theme" -> "dark"), Seq.empty)
     assertEquals(check("plan" -> "gold"), Seq(("invalid_parameter", "cookie plan")))
+    assertEquals(check("plan" -> "free", "plan" -> "free"), Seq.empty, "a browser sends the cookies of two paths")
+    assertEquals(check("plan" -> "free", "plan" -> "gold"), Seq(("invalid_parameter", "cookie plan")))
     assertEquals(check(), Seq(("missing_parameter", "cookie plan")))
+  }
+
+  test("a parameter that is not a list is given once") {
+    val filter = """{"type":"object","properties":{"age":{"type":"integer"},"tags":{"type":"array","items":{"type":"integer"}}}}"""
+    val c      = compile(paths = s""""/a":${get(
+        """{"name":"limit","in":"query","schema":{"type":"integer","maximum":100}}""",
+        """{"name":"ids","in":"query","schema":{"type":"array","items":{"type":"integer"}}}""",
+        """{"name":"flat","in":"query","explode":false,"schema":{"type":"array","items":{"type":"integer"}}}""",
+        s"""{"name":"filter","in":"query","style":"deepObject","schema":$filter}""",
+        """{"name":"plan","in":"query","schema":{"enum":["free","gold"]}}""",
+        """{"name":"note","in":"query","schema":{}}"""
+      )},"/b":${get(s"""{"name":"where","in":"query","schema":$filter}""")}""")
+    def check(path: String)(values: (String, Seq[String])*) =
+      c.checkParameters(c.resolve("GET", path).toOption.flatten.get, values.toMap, Map.empty, true).map(v => (v.where, v.detail))
+    assertEquals(check("/a")("limit" -> Seq("1", "100000")), Seq(("query limit", "given 2 times, it has one value")))
+    assertEquals(check("/a")("ids" -> Seq("1", "2"), "filter[age]" -> Seq("1"), "filter[tags]" -> Seq("1", "2"), "note" -> Seq("a", "b")), Seq.empty)
+    assertEquals(check("/a")("flat" -> Seq("1,2", "x")), Seq(("query flat", "given 2 times, it has one value")))
+    assertEquals(check("/a")("filter[age]" -> Seq("1", "x")), Seq(("query filter", "given 2 times, it has one value")))
+    assertEquals(check("/a")("plan" -> Seq("free", "admin")).map(_._1), Seq("query plan"), "no type, and yet not a list")
+    assertEquals(check("/b")("age" -> Seq("1", "x")), Seq(("query where", "given 2 times, it has one value")))
+  }
+
+  test("a path that climbs is outside the contract, however it is written") {
+    Seq("..", ".", "%2e%2e", "%2E.", "%252e%252e", "..;a=b", "x%2f..%2fadmin", "x%5c..%5cadmin").foreach { segment =>
+      assertEquals(resolve("DELETE", s"/v1/pets/$segment").left.map(v => (v.kind, v.status)), Left(("unknown_path", 404)), segment)
+    }
+    assertEquals(resolve("GET", "/v1/pets/%2e%2e/pets").left.map(_.kind), Left("unknown_path"))
+    Seq("...", "a..b", ".well-known", "rex%2Fmax").foreach(name => assertEquals(op("GET", s"/v1/pets/$name").operation.path, "/pets/{petId}", name))
+  }
+
+  test("a document that a recursive schema can be tried on in too many ways is not tried for long") {
+    val node    = """{"oneOf":[{"$ref":"#/components/schemas/And"},{"$ref":"#/components/schemas/Or"},{"$ref":"#/components/schemas/Not"}]}"""
+    def of(k: String) = s"""{"type":"object","required":["kind","of"],"properties":{"kind":{"enum":["$k"]},"of":{"$$ref":"#/components/schemas/Node"}}}"""
+    val leaf    = """{"type":"object","required":["field"],"additionalProperties":false,"properties":{"field":{"type":"string"}}}"""
+    val c       = compile(
+      paths = """"/search":{"post":{"requestBody":{"content":{"application/json":{"schema":{"$ref":"#/components/schemas/Node"}}}},"responses":{}}}""",
+      components = s""","components":{"schemas":{"Node":${node.dropRight(2)},{"$$ref":"#/components/schemas/Leaf"}]},"And":${of("and")},"Or":${of("or")},"Not":${of("not")},"Leaf":$leaf}}"""
+    )
+    val media   = c.bodyMedia(c.resolve("POST", "/search").toOption.flatten.get, Some("application/json"), hasBody = true).toOption.flatten.get
+    def nested(levels: Int, last: String) = """{"kind":"and","of":""" * levels + last + "}" * levels
+    assertEquals(c.checkBody(media, nested(4, """{"field":"a"}""")), Seq.empty, "a filter anybody writes")
+    val wrong   = c.checkBody(media, nested(3, """{"field":1}"""))
+    assert(wrong.nonEmpty && wrong.size <= 5, s"$wrong")
+    val started = System.nanoTime()
+    (1 to 5).foreach(_ => assertEquals(c.checkBody(media, nested(40, "1")).map(v => (v.kind, v.detail)), Seq(("invalid_body", "too many ways to match its schema, it cannot be checked"))))
+    val each    = (System.nanoTime() - started) / 5000000L
+    assert(each < 5000L, s"$each ms each")
+  }
+
+  test("a large document is checked whole, and one nested too deep is not") {
+    val c     = compile(paths = """"/a":{"post":{"requestBody":{"content":{"application/json":{"schema":{"type":"array","items":{"type":"object","required":["id","tags"],"properties":{"id":{"type":"integer","minimum":1},"name":{"type":"string","maxLength":20},"tags":{"type":"array","items":{"anyOf":[{"type":"integer"},{"type":"boolean"},{"type":"string","pattern":"^[a-z]+$"}]}}}}}}}},"responses":{}}}""")
+    val media = c.bodyMedia(c.resolve("POST", "/a").toOption.flatten.get, Some("application/json"), hasBody = true).toOption.flatten.get
+    val items = (1 to 20000).map(i => s"""{"id":$i,"name":"n$i","tags":["a","b",$i,true]}""")
+    assertEquals(c.checkBody(media, items.mkString("[", ",", "]")), Seq.empty)
+    assertEquals(c.checkBody(media, (items :+ """{"id":0,"tags":[]}""").mkString("[", ",", "]")).size, 1, "the last one is wrong")
+    assertEquals(c.checkBody(media, items.map(_ => "1").mkString("[", ",", "]")).size, 5, "no more is told than what a person reads")
+    assertEquals(c.checkBody(media, "[" * 5000 + "]" * 5000).map(_.detail), Seq("nested more than 128 levels deep, it cannot be checked"))
+    assert(!BoundedValidation.deeperThan("[" * 128 + "]" * 128, 128))
+    assert(!BoundedValidation.deeperThan("[\"" + "[{\\\"" * 500 + "\"]", 128), "what is in a text opens nothing")
   }
 
   test("a style that is not read accuses nobody, and is a warning") {
@@ -261,8 +325,8 @@ class ContractSuite extends munit.FunSuite {
   test("a required header is required, and its format asserted") {
     val m = op("POST", "/v1/pets")
     assertEquals(contract.checkParameters(m, Map.empty, Map.empty, false).map(_.kind), Seq("missing_parameter"))
-    assertEquals(contract.checkParameters(m, Map.empty, Map("x-request-id" -> "nope"), false).map(_.kind), Seq("invalid_parameter"))
-    assertEquals(contract.checkParameters(m, Map.empty, Map("x-request-id" -> "3f2b8c1e-9a4d-4e2f-8b1a-0c9d8e7f6a5b"), false), Seq.empty)
+    assertEquals(contract.checkParameters(m, Map.empty, Map("x-request-id" -> Seq("nope")), false).map(_.kind), Seq("invalid_parameter"))
+    assertEquals(contract.checkParameters(m, Map.empty, Map("x-request-id" -> Seq("3f2b8c1e-9a4d-4e2f-8b1a-0c9d8e7f6a5b")), false), Seq.empty)
   }
 
   test("a body is required, of a declared media type, and matching its schema through references") {

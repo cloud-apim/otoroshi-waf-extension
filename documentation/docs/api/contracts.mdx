@@ -37,15 +37,17 @@ schema checks nothing. A Swagger 2 document must be converted first.
 
 | Mismatch | When | Refused with |
 |---|---|---|
-| `unknown_path` | No operation of the contract has this path, or it is outside the base path | `404` |
+| `unknown_path` | No operation of the contract has this path, it is outside the base path, or it has a `.` or a `..` segment, encoded or not | `404` |
 | `method_not_allowed` | The path exists, not with this method. A `HEAD` is a `GET`; a preflight `OPTIONS` the contract does not declare goes through | `405`, with `Allow` |
 | `missing_parameter` | A required path, query, header or cookie parameter is absent | `400` |
-| `invalid_parameter` | A parameter does not match its schema, read as the type it declares: `?limit=ten` against an integer, a value outside an enum, a pattern, a format | `400` |
+| `invalid_parameter` | A parameter does not match its schema, read as the type it declares: `?limit=ten` against an integer, a value outside an enum, a pattern, a format. Or it is given several times and is not a list: `?limit=1&limit=100` | `400` |
 | `unknown_parameter` | A query parameter the operation does not declare, only with `reject_unknown_query_params`. An apikey that a security scheme puts in the query is declared | `400` |
 | `missing_body` | The request body is required and there is none | `400` |
 | `unsupported_media_type` | The body's media type is not one the operation accepts | `415` |
-| `invalid_body` | A JSON body does not match its schema: types, required properties, `additionalProperties: false`, enums, formats | `400` |
+| `invalid_body` | A JSON body does not match its schema: types, required properties, `additionalProperties: false`, enums, formats. Or it cannot be checked: over 128 levels deep, or with too many ways to match a schema that refers to itself | `400` |
 | `body_too_large` | A JSON body to check is over `max_body_bytes` (1 MiB): it cannot be checked, so it does not match | `413` |
+
+A body is there when something of it arrives, whatever the headers say.
 
 Path parameters are decoded, and can be a part of a segment (`/files/{name}.json`); the more literal
 path wins, `/pets/mine` over `/pets/{id}`.

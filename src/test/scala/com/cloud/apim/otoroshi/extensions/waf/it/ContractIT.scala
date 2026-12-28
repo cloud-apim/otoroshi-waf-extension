@@ -1,7 +1,9 @@
 package com.cloud.apim.otoroshi.extensions.waf.it
 
+import com.cloud.apim.otoroshi.extensions.waf.api.{ContractCompiler, ContractOperation}
 import com.cloud.apim.otoroshi.extensions.waf.entities.ApiContract
 import com.cloud.apim.otoroshi.extensions.waf.security.IdentityRef
+import org.apache.pekko.stream.scaladsl.Source
 import org.apache.pekko.util.ByteString
 import otoroshi.next.models.{NgPluginInstance, NgPluginInstanceConfig, NgRoute, PluginIndex}
 import otoroshi.next.plugins.api.NgPluginHelper
@@ -99,6 +101,10 @@ class ContractIT extends munit.FunSuite {
       assertEquals(method.header("Allow").map(_.split(",").map(_.trim).toSet), Some(Set("GET", "POST")))
       val param   = call(route, who, "/v1/pets?limit=1000")
       assertEquals((param.status, kinds(param)), (400, Seq("invalid_parameter")))
+      val twice   = call(route, who, "/v1/pets?limit=1&limit=100000")
+      assertEquals((twice.status, kinds(twice)), (400, Seq("invalid_parameter")))
+      val climbs  = call(route, who, "/v1/pets/%2e%2e")
+      assertEquals((climbs.status, kinds(climbs)), (404, Seq("unknown_path")))
       val path    = call(route, who, "/v1/pets/rex")
       assertEquals((path.status, kinds(path)), (400, Seq("invalid_parameter")))
       assertEquals(call(route, who, "/v1/pets", "POST", Some("""{"name":"rex"}""")).status, 200)
@@ -112,6 +118,23 @@ class ContractIT extends munit.FunSuite {
       Gateway.deleteRoute(route); backend.stop()
       Gateway.delete(s"/apis/waf.extensions.cloud-apim.com/v1/api-contracts/$id")
     }
+  }
+
+  test("a body is there when it arrives, whatever the headers say, and none of it is lost") {
+    given org.apache.pekko.stream.Materializer = Gateway.mat
+    given scala.concurrent.ExecutionContext    = Gateway.ec
+    val compiled                               = ContractCompiler.compile(spec).fold(e => fail(e), identity)
+    val create                                 = compiled.resolve("POST", "/v1/pets").toOption.flatten.get.operation
+    val list                                   = compiled.resolve("GET", "/v1/pets").toOption.flatten.get.operation
+    def peek(operation: ContractOperation, length: Option[String], parts: String*) =
+      Await.result(CloudApimApiContract.peek(operation, length, Source(parts.map(ByteString(_)).toList)), 10.seconds)
+    val undeclared                             = peek(create, None, "{\"na", "me\":1}").get
+    assert(undeclared.size > 0)
+    assertEquals(Await.result(undeclared.resume.runFold(ByteString.empty)(_ ++ _), 10.seconds).utf8String, "{\"name\":1}")
+    assertEquals(peek(create, None).map(_.size), Some(0))
+    assertEquals(peek(create, Some("0")).map(_.size), Some(0))
+    assertEquals(peek(create, Some("12"), "{}"), None, "its length says it")
+    assertEquals(peek(list, None, "{}"), None, "this operation takes none, there is nothing to check it against")
   }
 
   test("cookies are parameters too, and a request is read as its contract writes it") {

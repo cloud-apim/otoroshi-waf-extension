@@ -3,13 +3,12 @@ package com.cloud.apim.otoroshi.extensions.waf.api
 import com.cloud.apim.otoroshi.extensions.waf.body.MediaType
 import com.networknt.schema.dialect.Dialects
 import com.networknt.schema.path.PathType
-import com.networknt.schema.{InputFormat, Schema, SchemaLocation, SchemaRegistry, SchemaRegistryConfig}
+import com.networknt.schema.{Schema, SchemaLocation, SchemaRegistry, SchemaRegistryConfig}
 import play.api.libs.json.*
 
 import java.net.{URI, URLDecoder}
 import java.nio.charset.StandardCharsets
 import scala.collection.mutable.ListBuffer
-import scala.jdk.CollectionConverters.*
 import scala.util.Try
 
 /** Something a request or a response does that its contract does not allow (API-1). */
@@ -31,18 +30,7 @@ final case class Violation(kind: String, where: String, detail: String) {
 final class ContractSchema(val raw: JsValue, val types: Seq[String], val itemTypes: Seq[String], compiled: Option[Schema]) {
 
   /** What is wrong with a JSON document, at most `max` things. Never fails: a schema that cannot run checks nothing. */
-  def check(json: String, max: Int = 5): Seq[String] = compiled match {
-    case None         => Seq.empty
-    case Some(schema) =>
-      Try(schema.validate(json, InputFormat.JSON).asScala.toSeq) match {
-        case scala.util.Success(errors) =>
-          errors.take(max).map { e =>
-            val at = Option(e.getInstanceLocation).map(_.toString).filter(l => l.nonEmpty && l != "/").map(l => s"$l: ").getOrElse("")
-            s"$at${e.getMessage}"
-          }
-        case scala.util.Failure(_)      => Seq("not valid JSON")
-      }
-  }
+  def check(json: String, max: Int = 5): Seq[String] = compiled.toSeq.flatMap(BoundedValidation.check(_, json, max))
 
   def check(value: JsValue): Seq[String] = check(Json.stringify(value))
 }
@@ -93,6 +81,7 @@ final case class ContractParam(
   import ContractParam.*
 
   private val types: Seq[String]  = schema.map(_.types).getOrElse(Seq.empty)
+  private val untyped: Boolean    = types.forall(_ == "null")
   private val isArray: Boolean    = types.contains("array")
   private val isObject: Boolean   = types.contains("object") && types.forall(t => t == "object" || t == "null")
   private val separator: Char     = style match {
@@ -119,21 +108,38 @@ final case class ContractParam(
       if (pairs.isEmpty) nothing
       // `filter[a][b]`: the specification does not say what it means
       else if (pairs.keys.exists(_.contains('['))) ParamValue.Unread
-      else ParamValue.Given(obj(pairs.toSeq))
+      else written(pairs.toSeq)
     } else if (spread) {
       val own = query.filter { case (n, _) => owns(n) && !taken(n) }
-      if (own.isEmpty) nothing else ParamValue.Given(obj(own.toSeq))
+      if (own.isEmpty) nothing else written(own.toSeq)
     } else ofText(query.getOrElse(name, Seq.empty))
   }
 
-  /** What a path, a header, a cookie, or a query parameter of this name gives for it. */
+  /** The properties of an object: one that is not a list is given once, as any parameter. */
+  private def written(pairs: Seq[(String, Seq[String])]): ParamValue =
+    pairs
+      .collectFirst { case (property, values) if values.size > 1 && single(typesOf(property)) => ParamValue.Repeated(values.size) }
+      .getOrElse(ParamValue.Given(obj(pairs)))
+
+  private def typesOf(property: String): ValueTypes = properties.get(property).orElse(others).getOrElse(ValueTypes(Seq.empty))
+
+  /**
+   * What a path, a header, or a query parameter of this name gives for it.
+   *
+   * Several values are several lines of a header, or a name the query has several times. A list can
+   * be written that way, and nothing else: which one the backend would read is anybody's guess.
+   */
   def ofText(values: Seq[String]): ParamValue = {
     // only the query repeats a name: elsewhere a list is in one text, whatever `explode` says
     def list: Seq[String] =
-      if (in == "query" && explode) values else values.headOption.toSeq.flatMap(_.split(separator).toSeq).map(v => if (in == "header") v.trim else v)
+      if (in == "query" && explode) values else values.flatMap(_.split(separator).toSeq).map(v => if (in == "header") v.trim else v)
+    val listed = isArray && (in == "header" || (in == "query" && explode))
     if (values.isEmpty) ParamValue.Absent
     // a cookie cannot repeat its name either, and the specification leaves it there
     else if (in == "cookie" && explode && (isArray || isObject)) ParamValue.Unread
+    // its schema has no type: what it is given is a list, and it says whether it can be
+    else if (values.size > 1 && untyped) ParamValue.Given(JsArray(values.map(JsString(_))))
+    else if (values.size > 1 && !listed) ParamValue.Repeated(values.size)
     else if (isArray) ParamValue.Given(JsArray(list.map(scalar(_, schema.map(_.itemTypes).getOrElse(Seq.empty)))))
     else if (isObject) {
       val pairs = if (explode) list.map(_.split("=", 2).toSeq) else list.grouped(2).toSeq
@@ -142,8 +148,8 @@ final case class ContractParam(
   }
 
   private def obj(pairs: Seq[(String, Seq[String])]): JsValue = JsObject(pairs.map { case (property, values) =>
-    val read = properties.get(property).orElse(others).getOrElse(ValueTypes(Seq.empty))
-    property -> (if (read.types.contains("array")) JsArray(values.map(scalar(_, read.items))) else scalar(values.headOption.getOrElse(""), read.types))
+    val read = typesOf(property)
+    property -> (if (read.types.contains("array") || values.size > 1) JsArray(values.map(scalar(_, read.items))) else scalar(values.headOption.getOrElse(""), read.types))
   })
 }
 
@@ -155,11 +161,16 @@ object ParamValue {
   /** There is something, in a form the specification does not define: nobody can say it is wrong. */
   case object Unread                       extends ParamValue
   final case class Given(value: JsValue)   extends ParamValue
+  /** Several values for what has one. */
+  final case class Repeated(times: Int)    extends ParamValue
 }
 
 object ContractParam {
 
   // the ones of a path parameter, `.a.b` and `;name=a`, are not
+  /** Whether a value of these types is one value: neither a list, nor something nobody described. */
+  private def single(read: ValueTypes): Boolean = read.types.exists(_ != "null") && !read.types.contains("array")
+
   val readStyles: Set[String] = Set("form", "simple", "deepObject", "pipeDelimited", "spaceDelimited")
 
   /** A parameter arrives as text: read it as what its schema says it is, so the schema can judge it. */
@@ -299,6 +310,20 @@ object ContractPaths {
   /** A path segment's percent-encoding undone, a `+` kept as itself. */
   def decode(segment: String): String =
     if (!segment.contains('%')) segment else Try(URLDecoder.decode(segment.replace("+", "%2B"), StandardCharsets.UTF_8)).getOrElse(segment)
+
+  /**
+   * Whether a path has a `.` or a `..` in it, however it is written: encoded, encoded twice, beside an
+   * encoded slash, or with the `;` parameters some backends take out. Whoever normalises such a path
+   * reads another one.
+   */
+  def climbs(path: String): Boolean =
+    split(path).exists { segment =>
+      val once = decode(segment)
+      Seq(segment, once, decode(once)).exists(_.split(Array('/', '\\')).exists { part =>
+        val name = part.takeWhile(_ != ';')
+        name == "." || name == ".."
+      })
+    }
 }
 
 /**
@@ -333,6 +358,7 @@ final class CompiledContract(
       else if (path == basePath || path == basePath + "/") Some("/")
       else Option.when(path.startsWith(basePath + "/"))(path.drop(basePath.length))
     relative.map(ContractPaths.split) match {
+      case _ if ContractPaths.climbs(path) => Left(Violation("unknown_path", path, "a path with . or .. in it is another one for whoever normalises it"))
       case None        => Left(Violation("unknown_path", path, s"outside the contract's base path $basePath"))
       case Some(parts) =>
         val candidates = byPath.flatMap { case (_, ops) => ops.head.matchPath(parts).map(params => (ops, params)) }
@@ -359,23 +385,25 @@ final class CompiledContract(
   def checkParameters(
       m: ContractMatch,
       query: Map[String, Seq[String]],
-      headers: Map[String, String],
+      headers: Map[String, Seq[String]],
       rejectUnknownQuery: Boolean,
-      cookies: Map[String, String] = Map.empty
+      cookies: Map[String, Seq[String]] = Map.empty
   ): Seq[Violation] = {
     val declared = m.operation.params.flatMap { p =>
-      val value = p.in match {
-        case "path"   => p.ofText(m.params.get(p.name).toSeq)
-        case "query"  => p.ofQuery(query, m.operation.names)
-        case "header" => p.ofText(headers.get(p.name.toLowerCase).toSeq)
-        case "cookie" => p.ofText(cookies.get(p.name).map(ContractPaths.decode).toSeq)
-        case _        => ParamValue.Unread
+      val values = p.in match {
+        case "path"   => Seq(p.ofText(m.params.get(p.name).toSeq))
+        case "query"  => Seq(p.ofQuery(query, m.operation.names))
+        case "header" => Seq(p.ofText(headers.getOrElse(p.name.toLowerCase, Seq.empty)))
+        // a browser sends one name twice when two paths have it: each value is checked on its own
+        case "cookie" => cookies.get(p.name).filter(_.nonEmpty).fold(Seq(ParamValue.Absent))(_.map(v => p.ofText(Seq(ContractPaths.decode(v)))))
+        case _        => Seq(ParamValue.Unread)
       }
-      value match {
+      values.flatMap {
         case ParamValue.Absent if p.required => Seq(Violation("missing_parameter", s"${p.in} ${p.name}", "required"))
         case ParamValue.Given(json)          => p.schema.toSeq.flatMap(_.check(json)).map(msg => Violation("invalid_parameter", s"${p.in} ${p.name}", msg))
+        case ParamValue.Repeated(times)      => Seq(Violation("invalid_parameter", s"${p.in} ${p.name}", s"given $times times, it has one value"))
         case _                               => Seq.empty
-      }
+      }.distinct
     }
     val unknown  =
       if (!rejectUnknownQuery) Seq.empty
