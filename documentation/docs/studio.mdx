@@ -292,7 +292,11 @@ is shown to everyone, and the admin API decides what each person may actually do
   or protection it changes, and every route the rules it edits claim. A change that reaches no route
   yet — a rule that claims nothing — needs an admin of the tenant, since whatever route comes to match
   it later gets what was written. A workspace whose routes you cannot all write is read-only to you.
-- **Entities** follow the usual tenant and team rights of the admin API.
+- **A selector that reads the request** (`${req.path}`, a header) can take any route the other selectors
+  of its rule do not rule out, whatever it seems to match on this page. So writing such a rule takes the
+  right to write all of those routes: narrow it with a tag or a group of yours to keep it to them.
+- **Entities** follow the usual tenant and team rights of the admin API. Tuning and learning mode change a
+  WAF config, so they take the right to write it, and the routes of the workspace.
 - **What holds on every route of the gateway, or has it reach an address, needs a super admin**:
   banning, extending and lifting a ban, the allowlist, forgetting a score, applying an exclusion,
   running a learning window, refreshing or promoting a feed, testing an alert or a scanner, and

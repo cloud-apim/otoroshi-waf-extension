@@ -270,12 +270,8 @@ object PostureReport {
       if (!live) Map.empty[String, RouteGovernance]
       else
         routes.map { route =>
-          // the expression language reads the route off the attributes, the same place the engine
-          // puts it before a preset is expanded
-          val attrs   = TypedMap.empty.put(otoroshi.next.plugins.Keys.RouteKey -> route)
-          val resolve = (expr: String) => expr.evaluateEl(attrs)
           val down    = config.standsDownOn(route)
-          val matched = if (down) Seq.empty else config.matching(route, resolve)
+          val matched = if (down) Seq.empty else config.matching(route, resolveOn(route))
           val winner  = matched.headOption
           route.id -> RouteGovernance(
             workspaceId = winner.filterNot(_.skip).map(_.id),
@@ -287,6 +283,20 @@ object PostureReport {
         }.toMap
     Table(installed = installed, enabled = live, config = config, governanceOf = resolved)
   }
+
+  // the expression language reads the route off the attributes, the same place the engine
+  // puts it before a preset is expanded
+  private def resolveOn(route: NgRoute)(using env: Env): String => String = {
+    val attrs = TypedMap.empty.put(otoroshi.next.plugins.Keys.RouteKey -> route)
+    expr => expr.evaluateEl(attrs)
+  }
+
+  /**
+   * The rules a request on this route can end up with, once the table applies: the one that claims it,
+   * and before it the ones whose selectors read the request, which nothing resolves without one.
+   */
+  def contenders(route: NgRoute, config: CloudApimSecuritySuiteGlobalPresetConfig)(using env: Env): Seq[CloudApimSecuritySuiteGlobalRule] =
+    config.contenders(route, resolveOn(route))
 
   def all(using env: Env): Seq[RoutePosture] = {
     val routes = env.proxyState.allRoutes()
