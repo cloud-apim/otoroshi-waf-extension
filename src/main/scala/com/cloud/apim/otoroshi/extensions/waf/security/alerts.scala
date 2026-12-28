@@ -212,7 +212,8 @@ final class WsAlertSender(env: Env) extends AlertSender {
  * Every node evaluates what it sees; the shared store decides which node sends. The first `incrBy`
  * on a key wins and sets its expiry, so two nodes that see the same attacker at the same moment send
  * one message, not two. A node also remembers locally what it already let cool down, so an attack in
- * progress does not cost a round trip to the store on every decision.
+ * progress does not cost a round trip to the store on every decision. When the store does not say who
+ * sends, every node does: a message per node is better than none.
  *
  * Nothing here runs on the request: a decision only schedules work, whose failures are logged.
  */
@@ -225,11 +226,14 @@ final class AlertEngine(
     link: () => Option[String],
     emit: SecurityAlert => Unit,
     logger: Logger,
-    enabled: () => Boolean
+    enabled: () => Boolean,
+    after: (FiniteDuration, () => Future[Unit]) => Future[Unit]
 )(using ec: ExecutionContext) {
 
   // an alert key may not be re-sent more often than this, whatever a rule says
   private val minCooldownMillis = 10000L
+  // a redis that is down fails nothing: its client holds the command until it is back
+  private val storeTimeout      = 5.seconds
   private val cooling           = new TrieMap[String, Long]()
 
   private def active(trigger: String): Seq[AlertRule] =
@@ -291,15 +295,19 @@ final class AlertEngine(
       cooling.put(local, now + cooldown)
       if (cooling.size > 10000) cooling.filterInPlace((_, until) => until > now)
       val shared = s"$prefix:alerts:sent:$local"
-      store
-        .incrBy(shared, 1L)
-        .map { n =>
-          if (n == 1L) {
-            store.pexpire(shared, cooldown)
-            dispatch(rule, build)
-          }
+      // the expiry follows the count even when it comes too late, a key that stays would silence this alert for good
+      val first  = Future.unit.flatMap(_ => store.incrBy(shared, 1L)).map { n =>
+        if (n == 1L) store.pexpire(shared, cooldown)
+        n == 1L
+      }
+      val late   = after(storeTimeout, () => Future.failed(new RuntimeException(s"no answer from the shared state within $storeTimeout")))
+      Future
+        .firstCompletedOf(Seq(first, late.map(_ => true)))
+        .recover { case e =>
+          logger.warn(s"could not deduplicate an alert of rule ${rule.id}, this node sends it anyway: ${e.getMessage}")
+          true
         }
-        .recover { case e => logger.warn(s"could not deduplicate an alert of rule ${rule.id}, it is not sent: ${e.getMessage}") }
+        .foreach(sends => if (sends) dispatch(rule, build))
     }
   }
 
@@ -317,8 +325,9 @@ final class AlertEngine(
       case None                                   => Future.successful(AlertDelivery(0, "sent as an event only"))
       case Some(_) if rule.channel.endpoint.isEmpty => Future.successful(AlertDelivery(0, "the channel has no url"))
       case Some(body)                             =>
-        sender
-          .post(rule.channel.endpoint, rule.channel.headers, body, rule.channel.timeoutMillis.millis)
+        // an url that is not one throws right away
+        Future.unit
+          .flatMap(_ => sender.post(rule.channel.endpoint, rule.channel.headers, body, rule.channel.timeoutMillis.millis))
           .recover { case e => AlertDelivery(0, s"could not reach the channel: ${e.getMessage}") }
     }
 

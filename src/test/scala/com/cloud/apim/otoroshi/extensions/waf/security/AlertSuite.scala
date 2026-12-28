@@ -6,7 +6,7 @@ import play.api.libs.json.*
 
 import java.util.concurrent.ConcurrentLinkedQueue
 import scala.concurrent.duration.*
-import scala.concurrent.{Await, ExecutionContext, Future}
+import scala.concurrent.{Await, ExecutionContext, Future, Promise}
 import scala.jdk.CollectionConverters.*
 
 /**
@@ -28,10 +28,18 @@ class AlertSuite extends munit.FunSuite {
   private def rule(trigger: String, f: AlertRule => AlertRule = identity): AlertRule =
     f(AlertRule(id = s"alert-rule_$trigger", name = s"$trigger rule", trigger = trigger, channel = AlertChannel("webhook", "https://hooks.example.com/x")))
 
-  private final class Fixture(rules: Seq[AlertRule], store: SharedStateStore = new InMemorySharedStateStore(), node: String = "node-1") {
+  // what the shared store is waited for never runs out, unless a test says so
+  private val patient: (FiniteDuration, () => Future[Unit]) => Future[Unit] = (_, _) => Future.never
+
+  private final class Fixture(
+      rules: Seq[AlertRule],
+      store: SharedStateStore = new InMemorySharedStateStore(),
+      node: String = "node-1",
+      after: (FiniteDuration, () => Future[Unit]) => Future[Unit] = patient
+  ) {
     val sender   = new Capture()
     val emitted  = new ConcurrentLinkedQueue[SecurityAlert]()
-    val engine   = new AlertEngine("test", store, () => rules, sender, node, () => Some("https://otoroshi.example.com/bo"), a => { emitted.add(a); () }, Logger("test"), () => true)
+    val engine   = new AlertEngine("test", store, () => rules, sender, node, () => Some("https://otoroshi.example.com/bo"), a => { emitted.add(a); () }, Logger("test"), () => true, after)
     val incidents = new IncidentCorrelator(() => 30.minutes)
 
     def decide(ip: String, score: Int, enforced: Boolean = true, category: String = "threat", route: String = "route_1"): Unit = {
@@ -106,6 +114,38 @@ class AlertSuite extends munit.FunSuite {
     b.decide("203.0.113.7", 90)
     a.decide("203.0.113.7", 90)
     assertEquals(a.sent.size + b.sent.size, 1)
+  }
+
+  /** A shared store whose counters do what the test says. */
+  private final class CountingStore(incr: () => Future[Long]) extends InMemorySharedStateStore {
+    val expired = new ConcurrentLinkedQueue[String]()
+    override def incrBy(key: String, by: Long): Future[Long]      = incr()
+    override def pexpire(key: String, millis: Long): Future[Unit] = { expired.add(key); Future.unit }
+  }
+
+  test("an alert the shared store cannot deduplicate is sent anyway, once per node") {
+    val refuses = new CountingStore(() => Future.failed(new RuntimeException("connection reset")))
+    val throws  = new CountingStore(() => throw new RuntimeException("no connection"))
+    Seq(refuses, throws).foreach { store =>
+      val f = new Fixture(Seq(rule("incident")), store)
+      (1 to 20).foreach(_ => f.decide("203.0.113.7", 90))
+      assertEquals(f.sent.size, 1, "one attack, and no store to ask")
+      assertEquals(f.emitted.size, 1)
+      f.decide("198.51.100.1", 90)
+      assertEquals(f.sent.size, 2, "another attacker is another alert")
+    }
+  }
+
+  test("a shared store that does not answer is not waited for, and its late answer sends nothing more") {
+    val answer = Promise[Long]()
+    val store  = new CountingStore(() => answer.future)
+    val f      = new Fixture(Seq(rule("incident")), store, after = (_, value) => value())
+    f.decide("203.0.113.7", 90)
+    assertEquals(f.sent.size, 1)
+    assertEquals(store.expired.size, 0)
+    answer.success(1L)
+    assertEquals(f.sent.size, 1)
+    assertEquals(store.expired.size, 1, "the key still expires, or this alert would never be sent again")
   }
 
   test("a disabled rule, or the event channel, sends nothing over the network") {
@@ -190,6 +230,17 @@ class AlertSuite extends munit.FunSuite {
     assertEquals(((observed \ "action_id").as[Int], (observed \ "disposition_id").as[Int], (observed \ "severity_id").as[Int]), (3, 15, 2))
     val masked = ocsf("mask", enforced = true, 2)
     assertEquals(((masked \ "action_id").as[Int], (masked \ "disposition_id").as[Int]), (4, 11))
+  }
+
+  test("a security event has one id, the one its OCSF finding refers to") {
+    val event = CloudApimSecurityEvent(
+      category = "waf", action = "deny", outcome = "blocked", severity = 4, identity = ClientIdentity("203.0.113.7"), score = 90, tags = Seq.empty,
+      signals = JsArray(), routeId = None, routeName = None, node = "node-1", incidentId = None, incidentCount = 1, message = "SQL injection"
+    )
+    val finding = Ocsf.decision(
+      event.`@id`, 1000L, "waf", "deny", true, 4, event.identity, 90, Seq.empty, JsArray(), None, None, None, "SQL injection", "node-1"
+    )
+    assertEquals((finding \ "finding_info" \ "uid").as[String], event.`@id`)
   }
 
   test("an alert is an OCSF Detection Finding too") {

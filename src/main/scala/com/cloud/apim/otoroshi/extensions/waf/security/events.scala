@@ -87,7 +87,8 @@ final case class CloudApimSecurityEvent(
 
   override def `@service`: String            = routeName.getOrElse("--")
   override def `@serviceId`: String          = routeId.getOrElse("--")
-  def `@id`: String                          = IdGenerator.uuid
+  // read again for the OCSF finding, and by each exporter: a new one each time would match nothing
+  val `@id`: String                          = IdGenerator.uuid
   def `@timestamp`: DateTime                 = timestamp
   def `@type`: String                        = "CloudApimSecurityEvent"
   // an attack pattern is nobody's in particular (BEH-7): it has no address, and says so rather than an empty one

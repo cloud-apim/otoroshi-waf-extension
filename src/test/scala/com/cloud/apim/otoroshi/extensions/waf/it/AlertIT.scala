@@ -2,12 +2,12 @@ package com.cloud.apim.otoroshi.extensions.waf.it
 
 import otoroshi_plugins.com.cloud.apim.otoroshi.extensions.waf.CloudApimWafExtension
 import org.apache.pekko.http.scaladsl.Http
-import org.apache.pekko.http.scaladsl.model.{HttpResponse, StatusCodes}
+import org.apache.pekko.http.scaladsl.model.{HttpResponse, StatusCode, StatusCodes}
 import org.apache.pekko.util.ByteString
 import otoroshi.next.models.{NgPluginInstance, NgPluginInstanceConfig}
 import otoroshi.next.plugins.api.NgPluginHelper
 import otoroshi_plugins.com.cloud.apim.otoroshi.extensions.waf.plugins.CloudApimUploadGuard
-import play.api.libs.json.{JsValue, Json}
+import play.api.libs.json.{JsObject, JsValue, Json}
 
 import java.util.concurrent.ConcurrentLinkedQueue
 import scala.concurrent.Await
@@ -24,8 +24,10 @@ class AlertIT extends munit.FunSuite {
 
   private def ext = Gateway.instance.env.adminExtensions.extension[CloudApimWafExtension].get
 
-  private final class Hook {
+  /** A webhook, that quotes in its answer the path and the token it was called with, as a careless one does. */
+  private final class Hook(status: StatusCode = StatusCodes.OK) {
     val received = new ConcurrentLinkedQueue[JsValue]()
+    val quoted   = new ConcurrentLinkedQueue[String]()
     private val binding = Await.result(
       Http()(using Gateway.system)
         .newServerAt("127.0.0.1", 0)
@@ -33,8 +35,10 @@ class AlertIT extends munit.FunSuite {
           request.entity
             .toStrict(5.seconds)(using Gateway.mat)
             .map { entity =>
+              val quote = s"${request.uri.path} ${request.headers.find(_.is("x-token")).map(_.value).getOrElse("-")}"
               received.add(Json.parse(entity.data.utf8String))
-              HttpResponse(StatusCodes.OK)
+              quoted.add(quote)
+              HttpResponse(status, entity = quote)
             }(using Gateway.ec)
         },
       10.seconds
@@ -96,5 +100,89 @@ class AlertIT extends munit.FunSuite {
       hook.stop()
       Gateway.delete(s"/apis/waf.extensions.cloud-apim.com/v1/alert-rules/$ruleId")
     }
+  }
+
+  // ---------------------------------------------------------------- the test of a rule being edited
+
+  // a vault every install has, and a secret every machine has: the environment, and the home directory
+  private val reference = "${vault://env/HOME}"
+  private val secret    = sys.env("HOME")
+
+  private def withRule[A](channel: JsObject)(f: JsObject => A): A = {
+    val path = "/apis/waf.extensions.cloud-apim.com/v1/alert-rules"
+    val id   = s"alert-rule_test_${System.nanoTime()}"
+    val res  = Gateway.post(path, Json.obj("id" -> id, "name" -> "from the vault", "channel" -> channel))
+    assert(res.status < 300, res.body)
+    // what the form holds: the rule as the admin api gives it
+    try f(Gateway.await(Gateway.admin(s"$path/$id").get()).json.as[JsObject])
+    finally { Gateway.delete(s"$path/$id"); () }
+  }
+
+  private def tested(rule: JsObject): JsValue = askTest(Json.obj("rule" -> rule))
+
+  private def askTest(what: JsObject): JsValue = {
+    val res = StudioApiClient.send(StudioApiClient.superKey, "POST", "/api/extensions/cloud-apim/extensions/waf/security/_alert_test", what)
+    assertEquals(res.status, 200, res.body)
+    assert(!res.body.contains(secret), s"the secret came back: ${res.body}")
+    res.json
+  }
+
+  test("the test of a saved rule reads its vault references, and shows none of what they hold") {
+    val hook = new Hook(StatusCodes.Unauthorized)
+    try {
+      val channel = Json.obj("kind" -> "webhook", "url" -> s"${hook.url}$reference", "headers" -> Json.obj("X-Token" -> s"Bearer $reference"))
+      withRule(channel) { rule =>
+        assertEquals((rule \ "channel" \ "url").as[String], s"${hook.url}$reference", "the form holds the reference")
+        val res = tested(rule ++ Json.obj("name" -> "renamed in the form"))
+        assertEquals(hook.quoted.asScala.toSeq, Seq(s"/hook$secret Bearer $secret"))
+        assert((hook.received.peek() \ "title").as[String].contains("renamed in the form"), hook.received.peek().toString)
+        assertEquals((res \ "delivery" \ "status").as[Int], 401)
+        assertEquals((res \ "done").as[Boolean], false)
+      }
+    } finally hook.stop()
+  }
+
+  test("a channel that cannot be reached, or an url that is not one, does not show the secret either") {
+    val gone = new Hook()
+    gone.stop()
+    withRule(Json.obj("kind" -> "webhook", "url" -> s"${gone.url}$reference"))(rule => assertEquals((tested(rule) \ "delivery" \ "status").as[Int], 0))
+    withRule(Json.obj("kind" -> "webhook", "url" -> reference))(rule => assertEquals((tested(rule) \ "delivery" \ "status").as[Int], 0))
+  }
+
+  test("a saved rule is tested by its id too") {
+    val hook = new Hook()
+    try withRule(Json.obj("kind" -> "webhook", "url" -> hook.url)) { rule =>
+      Await.result(ext.security.syncStates(), 30.seconds)
+      assertEquals((askTest(Json.obj("id" -> (rule \ "id").as[String])) \ "done").as[Boolean], true)
+      assertEquals(hook.received.size, 1)
+      assertEquals((askTest(Json.obj("id" -> "alert-rule_never_saved")) \ "error").as[String], "no rule to test")
+    } finally hook.stop()
+  }
+
+  test("a vault reference that is not saved as it is tested is not read") {
+    val saved = new Hook()
+    val other = new Hook()
+    try {
+      def refused(rule: JsObject): Unit = {
+        val res = tested(rule)
+        assertEquals((res \ "done").as[Boolean], false)
+        assert((res \ "error").as[String].contains("save"), res.toString)
+      }
+      val channel = Json.obj("kind" -> "webhook", "url" -> saved.url, "headers" -> Json.obj("X-Token" -> reference))
+      withRule(channel) { rule =>
+        refused(rule ++ Json.obj("channel" -> (channel ++ Json.obj("url" -> other.url))))
+        refused(rule ++ Json.obj("channel" -> (channel ++ Json.obj("headers" -> Json.obj("X-Token" -> "${vault://env/PATH}")))))
+        refused(rule ++ Json.obj("id" -> "alert-rule_never_saved"))
+      }
+      withRule(Json.obj("kind" -> "webhook", "url" -> saved.url)) { rule =>
+        refused(rule ++ Json.obj("channel" -> channel))
+        // the rest of the rule goes to the channel too: a reference there is text
+        val res = tested(rule ++ Json.obj("name" -> reference, "channel" -> Json.obj("kind" -> "webhook", "url" -> other.url)))
+        assertEquals((res \ "done").as[Boolean], true)
+        assertEquals((res \ "delivery" \ "body").as[String], "/hook -", "what a channel says is shown when it was sent no secret")
+        assert((other.received.peek() \ "title").as[String].contains(reference), other.received.peek().toString)
+      }
+      assertEquals((saved.received.size, other.received.size), (0, 1))
+    } finally { saved.stop(); other.stop() }
   }
 }

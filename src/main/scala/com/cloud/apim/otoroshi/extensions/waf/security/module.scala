@@ -15,6 +15,7 @@ import otoroshi.events.AuditEvent
 import otoroshi.models.{BackOfficeUser, EntityLocation, EntityLocationSupport}
 import otoroshi.next.extensions.*
 import otoroshi.security.IdGenerator
+import otoroshi.storage.BasicStore
 import otoroshi.utils.cache.types.UnboundedTrieMap
 import otoroshi.utils.syntax.implicits.*
 import play.api.libs.json.*
@@ -282,7 +283,8 @@ class SecurityModule(env: Env, extensionId: AdminExtensionId, configuration: Con
           .toAnalytics()(using env)
     },
     logger = logger,
-    enabled = () => alertsEnabled
+    enabled = () => alertsEnabled,
+    after = (delay, value) => org.apache.pekko.pattern.after(delay, env.otoroshiScheduler)(value())
   )
   bans.onIssued = alerts.banned
 
@@ -856,15 +858,51 @@ class SecurityModule(env: Env, extensionId: AdminExtensionId, configuration: Con
    * than on the day of the first attack.
    */
   private def handleAlertTest(body: JsValue): Future[Result] = {
-    val rule = (body \ "rule").asOpt[JsObject].flatMap(json => AlertRule.format.reads(json).asOpt)
-      .orElse((body \ "id").asOpt[String].flatMap(states.alertRule))
-    rule match {
-      case None    => Results.Ok(Json.obj("done" -> false, "error" -> "no rule to test")).vfuture
-      case Some(r) =>
-        alerts.send(r, alerts.testAlert(r)).map { delivery =>
-          Results.Ok(Json.obj("done" -> (delivery.ok || r.channel.kind == "event"), "channel" -> r.channel.kind, "delivery" -> delivery.json))
+    // a channel that sends nothing has no use for its secrets
+    def sent(r: AlertRule): JsValue = if (r.channel.kind == "event" || r.channel.endpoint.isEmpty) JsNull else r.channel.json
+    def test(r: AlertRule, alert: SecurityAlert, secrets: Boolean): Future[Result] =
+      alerts.send(r, alert).map { delivery =>
+        val said =
+          if (!secrets) delivery
+          else if (delivery.status == 0) delivery.copy(body = s"could not reach the channel (why is $notShown)")
+          else delivery.copy(body = notShown)
+        Results.Ok(Json.obj("done" -> (delivery.ok || r.channel.kind == "event"), "channel" -> r.channel.kind, "delivery" -> said.json))
+      }
+    (body \ "rule").asOpt[JsObject].flatMap(json => AlertRule.format.reads(json).asOpt) match {
+      case Some(edited) =>
+        withSavedSecrets(edited, AlertRule.format, datastores.alertRuleDatastore)(sent) { (r, secrets) =>
+          test(r, alerts.testAlert(edited), secrets)
+        }
+      case None         =>
+        (body \ "id").asOpt[String].flatMap(states.alertRule) match {
+          case None    => Results.Ok(Json.obj("done" -> false, "error" -> "no rule to test")).vfuture
+          case Some(r) => test(r, alerts.testAlert(r), secrets = false)
         }
     }
+  }
+
+  // what an answer or an error says of a test that carried secrets
+  private val notShown = "not shown, as it may quote a secret of the vault"
+
+  /**
+   * Runs the test of an entity being edited, with what its vault references stand for.
+   *
+   * A form holds the references, and one that is only typed is never read: a test would be a way to have any
+   * secret of the vault sent to an address of one's own, without saving anything. So they are read when
+   * all of what the test sends, and where, is as it is saved: it sends then nothing the gateway does not
+   * already send there. `f` is told when it is given secrets, since what comes back may quote them.
+   */
+  private def withSavedSecrets[A <: EntityLocationSupport](edited: A, format: Format[A], store: BasicStore[A])(sent: A => JsValue)(
+      f: (A, Boolean) => Future[Result]
+  ): Future[Result] = {
+    given Env = env
+    if (!sent(edited).stringify.contains("${vault://")) f(edited, false)
+    else
+      store.findById(edited.theId).flatMap {
+        case Some(saved) if sent(saved) == sent(edited) => saved.fillSecrets(format).flatMap(filled => f(filled, true))
+        case _                                          =>
+          Results.Ok(Json.obj("done" -> false, "error" -> "a vault reference is only read once it is saved: save, then test again")).vfuture
+      }
   }
 
   /**
@@ -874,12 +912,10 @@ class SecurityModule(env: Env, extensionId: AdminExtensionId, configuration: Con
    */
   private def handleScannerTest(body: JsValue): Future[Result] = {
     import com.cloud.apim.otoroshi.extensions.waf.upload.{MalwareScanners, ScanVerdict}
-    val scanner = (body \ "scanner").asOpt[JsObject].flatMap(json => MalwareScanner.format.reads(json).asOpt)
-      .orElse((body \ "id").asOpt[String].flatMap(states.malwareScanner))
-    def verdictJson(v: ScanVerdict): JsValue = v match {
+    def verdictJson(v: ScanVerdict, secrets: Boolean): JsValue = v match {
       case ScanVerdict.Clean            => Json.obj("verdict" -> "clean")
-      case ScanVerdict.Infected(threat) => Json.obj("verdict" -> "infected", "threat" -> threat)
-      case ScanVerdict.Failed(reason)   => Json.obj("verdict" -> "failed", "reason" -> reason)
+      case ScanVerdict.Infected(threat) => Json.obj("verdict" -> "infected", "threat" -> (if (secrets) notShown else threat))
+      case ScanVerdict.Failed(reason)   => Json.obj("verdict" -> "failed", "reason" -> (if (secrets) notShown else reason))
     }
     def scanBytes(s: MalwareScanner, bytes: org.apache.pekko.util.ByteString): Future[ScanVerdict] = {
       val path = java.nio.file.Files.createTempFile("cloud-apim-scanner-test-", ".bin")
@@ -889,15 +925,23 @@ class SecurityModule(env: Env, extensionId: AdminExtensionId, configuration: Con
         .recover { case e => ScanVerdict.failure(e) }
         .andThen { case _ => java.nio.file.Files.deleteIfExists(path) }
     }
-    scanner match {
-      case None    => Results.Ok(Json.obj("done" -> false, "error" -> "no scanner to test")).vfuture
-      case Some(s) =>
-        for {
-          eicar <- scanBytes(s, MalwareScanners.eicar)
-          clean <- scanBytes(s, org.apache.pekko.util.ByteString("nothing to see here\n"))
-        } yield {
-          val works = eicar.isInstanceOf[ScanVerdict.Infected] && clean == ScanVerdict.Clean
-          Results.Ok(Json.obj("done" -> works, "eicar" -> verdictJson(eicar), "clean" -> verdictJson(clean)))
+    def test(s: MalwareScanner, secrets: Boolean): Future[Result] =
+      for {
+        eicar <- scanBytes(s, MalwareScanners.eicar)
+        clean <- scanBytes(s, org.apache.pekko.util.ByteString("nothing to see here\n"))
+      } yield {
+        val works = eicar.isInstanceOf[ScanVerdict.Infected] && clean == ScanVerdict.Clean
+        Results.Ok(Json.obj("done" -> works, "eicar" -> verdictJson(eicar, secrets), "clean" -> verdictJson(clean, secrets)))
+      }
+    (body \ "scanner").asOpt[JsObject].flatMap(json => MalwareScanner.format.reads(json).asOpt) match {
+      case Some(edited) =>
+        withSavedSecrets(edited, MalwareScanner.format, datastores.malwareScannerDatastore)(s =>
+          Json.obj("type" -> s.kind, "host" -> s.host, "port" -> s.port, "service" -> s.service, "icap_mode" -> s.icapMode)
+        )(test)
+      case None         =>
+        (body \ "id").asOpt[String].flatMap(states.malwareScanner) match {
+          case None    => Results.Ok(Json.obj("done" -> false, "error" -> "no scanner to test")).vfuture
+          case Some(s) => test(s, secrets = false)
         }
     }
   }

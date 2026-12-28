@@ -65,6 +65,10 @@ Otoroshi's secret filling: put vault references there rather than the webhook it
 it: the answer is what the channel said, so a wrong url or a revoked token shows up there rather than
 on the day of the first attack.
 
+The backoffice tests the rule as it is in the form, saved or not, with one limit: a vault reference is
+only read when the channel is the one that is saved. Otherwise a test would be a way to have any secret of
+the vault sent anywhere. The answer is then its status alone, as what the channel said may quote the secret.
+
 ## Across a cluster
 
 Every node evaluates what it sees, and the shared state decides which node sends: the first node to
@@ -72,6 +76,9 @@ claim an alert key in the store sends it, the others find it claimed. Two nodes 
 attacker at the same moment send one message. Burst counts are kept in the shared state too, so a
 burst spread over twelve nodes is still one burst. As for bans, this is only shared when the shared
 state is: see `security.redis-uri` in the [configuration reference](../install.mdx#configuration-reference).
+
+When the shared state cannot be reached, or does not answer within five seconds, every node that sees
+the attacker sends its own message: one per node is better than none.
 
 Nothing here runs on the request. A decision only schedules the evaluation, and a channel that is
 slow or down costs a log line, not latency.
