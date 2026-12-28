@@ -233,7 +233,8 @@ class IncomingRequestValidatorCloudApimHoneypot extends NgIncomingRequestValidat
                   routeId = None,
                   routeName = None,
                   message = detail,
-                  ledgerWeight = policy.weight
+                  // only what is refused is charged: a decoy that observes must not end up in a ban
+                  ledgerWeight = if (policy.denies) policy.weight else 0
                 )
                 if (policy.bans) {
                   identity.refs.headOption.foreach { ref =>

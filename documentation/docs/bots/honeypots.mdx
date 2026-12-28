@@ -46,7 +46,7 @@ essentially zero, and a broad list trades that away for coverage the WAF already
 | Field | Default | Note |
 |---|---|---|
 | `weight` | `100` | Near-certain evidence deserves the top of the scale |
-| `action` | `deny` | `ban` is opt-in — banning on a first hit is a decision, not a default |
+| `action` | `deny` | `ban` is opt-in — banning on a first hit is a decision, not a default. `monitor` observes: the request goes on |
 | `status` | `404` | See below |
 
 :::tip Answer 404, not 403
@@ -74,6 +74,8 @@ headers. An empty value never matches anything.
 
 ## What it feeds
 
-A hit contributes a signal at the configured weight, records an incident, and charges the
-[ledger](../fabric/bans.mdx#the-ledger) — so a scanner sweeping your estate accumulates towards a
-ban even when each individual probe is merely denied.
+A hit contributes a signal at the configured weight and records an incident. When the policy denies
+or bans, it also charges the [ledger](../fabric/bans.mdx#the-ledger) — so a scanner sweeping your
+estate accumulates towards a ban even when each individual probe is merely denied. With `monitor`
+nothing is charged: the hit only weighs on the score of that request, for the
+[threat policy](../fabric/policies.mdx) of its route to judge.
