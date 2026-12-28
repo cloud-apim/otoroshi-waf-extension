@@ -84,7 +84,8 @@ curl -s -u "$CLIENT_ID:$CLIENT_SECRET" -H 'Host: otoroshi-api.oto.tools' \
   'https://otoroshi.example.com/api/extensions/cloud-apim/waf/api/_report?route_ids=route_orders'
 ```
 
-`route_ids` is a comma-separated list, every route when absent; `zombie_days` sets the threshold.
+`route_ids` is a comma-separated list, every route when absent; `zombie_days` sets the threshold. The
+report is about the routes the rights of the key let it read.
 A pipeline failing on any unauthenticated endpoint is one `jq` away:
 
 ```bash

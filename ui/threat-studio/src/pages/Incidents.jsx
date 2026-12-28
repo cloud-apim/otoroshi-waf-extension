@@ -21,6 +21,7 @@ import {
   useToast,
 } from '../components/ui';
 import { DataTable, NoExporter } from '../components/widgets';
+import { canWrite } from '../lib/bootstrap';
 import { fmtDate, fmtInt, fmtRelative } from '../lib/format';
 import { itemsOf, NoExporterError, Q, runQuery } from '../lib/analytics';
 import { hasPermission } from '../lib/platform';
@@ -186,13 +187,15 @@ function LiveState({ workspaceId, canAct }) {
   const toast = useToast();
   const confirm = useConfirm();
   const install = !workspaceId;
+  // who the fabric leaves alone holds on every route: the api reads it to a super admin only
+  const showAllowlist = install && canWrite();
   const sec = install ? Security : workspaceSecurity(workspaceId);
   const [open, setOpen] = useState(null);
   const [banning, setBanning] = useState(false);
   const [search, setSearch] = useState('');
   const bans = useAsync(() => sec.bans(), [workspaceId]);
   const incidents = useAsync(() => sec.incidents(), [workspaceId]);
-  const allowlist = useAsync(() => (install ? Security.allowlist() : Promise.resolve({ entries: [] })), [workspaceId]);
+  const allowlist = useAsync(() => (showAllowlist ? Security.allowlist() : Promise.resolve({ entries: [] })), [workspaceId]);
   const status = useAsync(() => (install ? Security.status() : Promise.resolve(null)), [workspaceId]);
 
   // one search for the three lists: during an incident the question is about one caller, everywhere
@@ -378,7 +381,7 @@ function LiveState({ workspaceId, canAct }) {
           <Pager paged={incidentsPaged} position="bottom" />
         </Card>
 
-        {install && (
+        {showAllowlist && (
         <Card className="flush" title="Allowlist" description="What the fabric has been told to leave alone, on every route.">
           <Pager paged={allowPaged} position="top" />
           {allowlist.loading ? (

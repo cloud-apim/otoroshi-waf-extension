@@ -194,3 +194,5 @@ curl -X POST .../security/_ledger -d '{}'                       # top offenders
 curl -X POST .../security/_ledger -d '{"ref":"ip:1.2.3.4"}'     # one caller
 curl -X POST .../security/_ledger -d '{"ref":"ip:1.2.3.4","forget":true}'
 ```
+
+A score is what a caller did on every route of the gateway: reading one needs a super admin.

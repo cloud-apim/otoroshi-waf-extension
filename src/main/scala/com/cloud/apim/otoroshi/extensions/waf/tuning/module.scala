@@ -1,5 +1,6 @@
 package com.cloud.apim.otoroshi.extensions.waf.tuning
 
+import com.cloud.apim.otoroshi.extensions.waf.access.Reader
 import com.cloud.apim.otoroshi.extensions.waf.entities.{CloudApimWafConfig, WafRuleset}
 import com.cloud.apim.seclang.impl.engine.SecLangEngine
 import org.apache.pekko.stream.Materializer
@@ -147,11 +148,12 @@ class TuningModule(
       routeName: Option[String]
   )
 
-  private def ask(json: JsValue): Future[Either[String, Ask]] =
-    (json \ "sample_id").asOpt[String] match {
+  /** For who may read the route a sample was recorded on, and the config it is about. */
+  private def ask(json: JsValue, reader: Reader): Future[Either[String, Ask]] =
+    ((json \ "sample_id").asOpt[String] match {
       case None     => Future.successful(askWith(json, None))
-      case Some(id) => store.sample(id).map(sample => askWith(json, sample))
-    }
+      case Some(id) => store.sample(id).map(sample => askWith(json, sample.filter(s => reader.readsRoute(s.routeId))))
+    }).map(_.filterOrElse(a => reader.reads(a.config), "unknown waf config"))
 
   private def askWith(json: JsValue, fromSample: Option[TuningSample]): Either[String, Ask] = {
     val configRef = fromSample.map(_.configRef).orElse((json \ "config_ref").asOpt[String])
@@ -177,8 +179,8 @@ class TuningModule(
     }
   }
 
-  private def handleMatches(): Future[Result] =
-    store.groups().map { groups =>
+  private def handleMatches(reader: Reader): Future[Result] =
+    store.groups(s => reader.readsRoute(s.routeId)).map { groups =>
       Results.Ok(
         Json.obj(
           "store"       -> store.status,
@@ -192,7 +194,7 @@ class TuningModule(
       )
     }
 
-  private def handlePropose(json: JsValue): Future[Result] = ask(json).flatMap {
+  private def handlePropose(json: JsValue, reader: Reader): Future[Result] = ask(json, reader).flatMap {
     case Left(err)  => Results.BadRequest(Json.obj("error" -> err)).vfuture
     case Right(a)   =>
       val nextId = ExclusionBuilder.nextId(states.rulesetsFor(a.config).flatMap(_.rules))
@@ -227,7 +229,7 @@ class TuningModule(
         .vfuture
   }
 
-  private def handlePreview(json: JsValue): Future[Result] = ask(json).flatMap {
+  private def handlePreview(json: JsValue, reader: Reader): Future[Result] = ask(json, reader).flatMap {
     case Left(err) => Results.BadRequest(Json.obj("error" -> err)).vfuture
     case Right(a)  =>
       (json \ "seclang").asOpt[String].map(_.trim).filter(_.nonEmpty) match {
@@ -257,7 +259,7 @@ class TuningModule(
   // writing it down
   // -----------------------------------------------------------------------------------------------
 
-  private def handleApply(json: JsValue, user: Option[BackOfficeUser]): Future[Result] = ask(json).flatMap {
+  private def handleApply(json: JsValue, user: Option[BackOfficeUser]): Future[Result] = ask(json, Reader.of(user)).flatMap {
     case Left(err) => Results.BadRequest(Json.obj("error" -> err)).vfuture
     case Right(a)  =>
       (json \ "seclang").asOpt[String].map(_.trim).filter(_.nonEmpty) match {
@@ -362,19 +364,19 @@ class TuningModule(
       method = "GET",
       path = s"$basePath/_matches",
       wantsBody = false,
-      handle = (_, _, _, _) => handleMatches()
+      handle = (_, _, user, _) => handleMatches(Reader.of(user))
     ),
     AdminExtensionBackofficeAuthRoute(
       method = "POST",
       path = s"$basePath/_propose",
       wantsBody = true,
-      handle = (_, _, _, body) => withJsonBody(body)(handlePropose)
+      handle = (_, _, user, body) => withJsonBody(body)(handlePropose(_, Reader.of(user)))
     ),
     AdminExtensionBackofficeAuthRoute(
       method = "POST",
       path = s"$basePath/_preview",
       wantsBody = true,
-      handle = (_, _, _, body) => withJsonBody(body)(handlePreview)
+      handle = (_, _, user, body) => withJsonBody(body)(handlePreview(_, Reader.of(user)))
     ),
     AdminExtensionBackofficeAuthRoute(
       method = "POST",

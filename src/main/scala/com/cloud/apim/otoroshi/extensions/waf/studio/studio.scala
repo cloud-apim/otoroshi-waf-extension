@@ -1,5 +1,6 @@
 package com.cloud.apim.otoroshi.extensions.waf.studio
 
+import com.cloud.apim.otoroshi.extensions.waf.access.Reader
 import org.apache.pekko.stream.Materializer
 import org.apache.pekko.stream.scaladsl.{Source, StreamConverters}
 import org.apache.pekko.util.ByteString
@@ -300,7 +301,10 @@ class ThreatStudio(env: Env) {
 
   def handleWorkspaces(user: Option[BackOfficeUser]): Future[Result] = user match {
     case None    => unauthorized
-    case Some(_) => Results.Ok(workspacesJson).vfuture
+    case Some(_) =>
+      val reader = Reader.of(user)
+      val routes = env.proxyState.allRoutes()
+      Results.Ok(if (reader.all) workspacesJson else tableJson(PostureReport.table(routes), routes, Some(reader.reads))).vfuture
   }
 
   /** The routes one workspace governs, each with the posture it actually ends up with. */
@@ -316,8 +320,9 @@ class ThreatStudio(env: Env) {
       if (!table.config.rules.exists(_.id == id)) {
         Results.NotFound(Json.obj("error" -> "not_found", "error_description" -> "no such workspace")).vfuture
       } else {
-        val claimed = routes.filter(r => table.governanceOf.get(r.id).exists(_.workspaceId.contains(id)))
-        val also    = routes.filter(r => table.governanceOf.get(r.id).exists(_.alsoMatched.contains(id)))
+        val shown   = routes.filter(Reader.of(user).reads)
+        val claimed = shown.filter(r => table.governanceOf.get(r.id).exists(_.workspaceId.contains(id)))
+        val also    = shown.filter(r => table.governanceOf.get(r.id).exists(_.alsoMatched.contains(id)))
         Results
           .Ok(
             Json.obj(

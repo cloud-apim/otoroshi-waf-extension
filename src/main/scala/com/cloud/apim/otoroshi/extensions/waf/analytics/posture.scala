@@ -294,10 +294,14 @@ object PostureReport {
     routes.map(r => of(r, tbl.governanceOf.getOrElse(r.id, RouteGovernance.none))).sortBy(p => (p.covered, p.routeName))
   }
 
-  def json(using env: Env): JsValue = {
+  def json(using env: Env): JsValue = jsonOf(_ => true)
+
+  /** The table is resolved against every route, and what is said is about the visible ones. */
+  def jsonOf(visible: NgRoute => Boolean)(using env: Env): JsValue = {
     val routes   = env.proxyState.allRoutes()
     val tbl      = table(routes)
     val postures = routes
+      .filter(visible)
       .map(r => of(r, tbl.governanceOf.getOrElse(r.id, RouteGovernance.none)))
       .sortBy(p => (p.covered, p.routeName))
     Json.obj(

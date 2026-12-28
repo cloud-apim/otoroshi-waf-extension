@@ -222,9 +222,10 @@ class TuningStore(
   def sample(id: String): Future[Option[TuningSample]] = all().map(_.find(_.id == id))
 
   /** Newest first, and the most frequent within a timestamp. */
-  def groups(): Future[Seq[TuningGroup]] =
+  def groups(visible: TuningSample => Boolean = _ => true): Future[Seq[TuningGroup]] =
     all().map { entries =>
       entries
+        .filter(visible)
         .groupBy(_.groupKey)
         .map { case (key, es) =>
           val newest = es.maxBy(_.at)

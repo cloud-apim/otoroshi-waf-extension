@@ -1,5 +1,6 @@
 package com.cloud.apim.otoroshi.extensions.waf.security
 
+import com.cloud.apim.otoroshi.extensions.waf.access.Reader
 import com.cloud.apim.otoroshi.extensions.waf.challenge.ChallengeService
 import com.cloud.apim.otoroshi.extensions.waf.bots.{BotVerificationSettings, BotVerifier}
 import com.cloud.apim.otoroshi.extensions.waf.entities.*
@@ -658,13 +659,13 @@ class SecurityModule(env: Env, extensionId: AdminExtensionId, configuration: Con
       method = "GET",
       path = s"$basePath/_api_report",
       wantsBody = false,
-      handle = (_, request, _, _) => handleApiReport(request)
+      handle = (_, request, user, _) => handleApiReport(request, Reader.of(user)(using env))
     ),
     AdminExtensionBackofficeAuthRoute(
       method = "POST",
       path = s"$basePath/_contract_check",
       wantsBody = true,
-      handle = (_, _, _, body) => withJsonBody(body)(handleContractCheck)
+      handle = (_, _, user, body) => withJsonBody(body)(handleContractCheck(Reader.of(user)(using env), _))
     ),
     AdminExtensionBackofficeAuthRoute(
       method = "POST",
@@ -682,14 +683,14 @@ class SecurityModule(env: Env, extensionId: AdminExtensionId, configuration: Con
       method = "GET",
       path = s"$basePath/_status",
       wantsBody = false,
-      handle = (_, _, _, _) => Results.Ok(status).vfuture
+      handle = (_, _, user, _) => Results.Ok(status(Reader.of(user)(using env))).vfuture
     ),
     AdminExtensionBackofficeAuthRoute(
       method = "GET",
       path = s"$basePath/_posture",
       wantsBody = false,
-      handle = (_, _, _, _) =>
-        Results.Ok(com.cloud.apim.otoroshi.extensions.waf.analytics.PostureReport.json(using env)).vfuture
+      handle = (_, _, user, _) =>
+        Results.Ok(com.cloud.apim.otoroshi.extensions.waf.analytics.PostureReport.jsonOf(Reader.of(user)(using env).reads)(using env)).vfuture
     ),
     AdminExtensionBackofficeAuthRoute(
       method = "GET",
@@ -701,7 +702,7 @@ class SecurityModule(env: Env, extensionId: AdminExtensionId, configuration: Con
       method = "POST",
       path = s"$basePath/_robots_txt",
       wantsBody = true,
-      handle = (_, _, _, body) => withJsonBody(body)(handleRobots)
+      handle = (_, _, user, body) => withJsonBody(body)(handleRobots(Reader.of(user)(using env), _))
     ),
     AdminExtensionBackofficeAuthRoute(
       method = "GET",
@@ -719,14 +720,14 @@ class SecurityModule(env: Env, extensionId: AdminExtensionId, configuration: Con
       method = "GET",
       path = s"$basePath/_bans",
       wantsBody = false,
-      handle = (_, _, _, _) => Results.Ok(Json.obj("bans" -> JsArray(bans.all.map(_.json)))).vfuture
+      handle = (_, _, user, _) => Results.Ok(Json.obj("bans" -> JsArray(bansFor(Reader.of(user)(using env))))).vfuture
     ),
     AdminExtensionBackofficeAuthRoute(
       method = "GET",
       path = s"$basePath/_incidents",
       wantsBody = false,
-      handle = (_, _, _, _) =>
-        board.all().map(views => Results.Ok(Json.obj("incidents" -> JsArray(views.map(_.json))))).recover {
+      handle = (_, _, user, _) =>
+        incidentsFor(Reader.of(user)(using env)).map(all => Results.Ok(Json.obj("incidents" -> JsArray(all)))).recover {
           case err: Throwable =>
             logger.error("could not read the incident board", err)
             Results.Ok(Json.obj("incidents" -> JsArray(Seq.empty), "error" -> err.getMessage))
@@ -742,8 +743,8 @@ class SecurityModule(env: Env, extensionId: AdminExtensionId, configuration: Con
       method = "GET",
       path = s"$basePath/_patterns",
       wantsBody = false,
-      handle = (_, _, _, _) =>
-        patterns.jsonOf(patterns.all).map { all =>
+      handle = (_, _, user, _) =>
+        patterns.jsonOf(patternsFor(Reader.of(user)(using env))).map { all =>
           Results.Ok(Json.obj("patterns" -> all, "status" -> patterns.status, "warning" -> sharedStateWarning, "llm_extension" -> PatternAdvisors.available))
         }
     ),
@@ -817,11 +818,26 @@ class SecurityModule(env: Env, extensionId: AdminExtensionId, configuration: Con
       method = "POST",
       path = s"$basePath/_simulate",
       wantsBody = true,
-      handle = (_, _, _, body) => withJsonBody(body)(handleSimulate)
+      handle = (_, _, user, body) => withJsonBody(body)(handleSimulate(Reader.of(user)(using env), _))
     )
   )
 
-  def status: JsValue = Json.obj(
+  /** The callers held on the gateway, as far as the routes of the reader know them. */
+  private def bansFor(reader: Reader): Seq[JsValue] =
+    if (reader.all) bans.all.map(_.json)
+    else bans.all.filter(b => SeenOnRoutes.onRoutes(b.timeline, reader.routeIds).nonEmpty).map(SeenOnRoutes.banJson(_, reader.routeIds))
+
+  private def incidentsFor(reader: Reader): Future[Seq[JsValue]] = board.all().map { views =>
+    if (reader.all) views.map(_.json)
+    else
+      views
+        .filter(v => SeenOnRoutes.touches(v.incident, reader.routeIds, reader.routeKeys))
+        .map(SeenOnRoutes.incidentJson(_, reader.routeIds, reader.routeKeys))
+  }
+
+  private def patternsFor(reader: Reader) = patterns.all.filter(v => reader.readsRoute(Some(v.detection.routeId)))
+
+  def status(reader: Reader): JsValue = Json.obj(
     "node"      -> nodeId,
     "enabled"   -> enabled,
     "bans"      -> bans.status,
@@ -839,7 +855,7 @@ class SecurityModule(env: Env, extensionId: AdminExtensionId, configuration: Con
       "ban_threshold"        -> ledgerSettings.banThreshold,
       "ban_duration_seconds" -> ledgerSettings.banDuration.toSeconds
     ),
-    "policies"  -> JsArray(states.allThreatPolicies().map(p => Json.obj("id" -> p.id, "name" -> p.name, "dry_run" -> p.dryRun))),
+    "policies"  -> JsArray(states.allThreatPolicies().filter(reader.reads).map(p => Json.obj("id" -> p.id, "name" -> p.name, "dry_run" -> p.dryRun))),
     "tarpit"    -> tarpit.status,
     "patterns"  -> patterns.status,
     "alerts"    -> Json.obj(
@@ -950,10 +966,10 @@ class SecurityModule(env: Env, extensionId: AdminExtensionId, configuration: Con
    * Compiles a contract, the one given or a stored one, and says what it declares: the operations a
    * request is checked against, the base path, and what could not be compiled.
    */
-  private def handleContractCheck(body: JsValue): Future[Result] = {
+  private def handleContractCheck(reader: Reader, body: JsValue): Future[Result] = {
     import com.cloud.apim.otoroshi.extensions.waf.api.ContractCompiler
     val contract = (body \ "spec").asOpt[String].map(spec => (spec, (body \ "base_path").asOpt[String].getOrElse("")))
-      .orElse((body \ "id").asOpt[String].flatMap(states.apiContract).map(c => (c.spec, c.basePath)))
+      .orElse((body \ "id").asOpt[String].flatMap(states.apiContract).filter(reader.reads).map(c => (c.spec, c.basePath)))
     contract match {
       case None                     => Results.Ok(Json.obj("done" -> false, "error" -> "no contract to check")).vfuture
       case Some((spec, basePath)) =>
@@ -968,26 +984,34 @@ class SecurityModule(env: Env, extensionId: AdminExtensionId, configuration: Con
 
   /**
    * The API reports of a set of routes, every route when none is named: inventory, shadow and zombie
-   * endpoints, drift, and the auth posture matrix (API-2, API-3, API-4).
+   * endpoints, drift, and the auth posture matrix (API-2, API-3, API-4). A route the reader may not
+   * read is left out, asked for or not.
    */
-  def handleApiReport(request: play.api.mvc.RequestHeader): Future[Result] = {
+  def handleApiReport(request: play.api.mvc.RequestHeader, reader: Reader): Future[Result] = {
     given ExecutionContext = env.otoroshiExecutionContext
     given Env              = env
     val routeIds   = request.getQueryString("route_ids").toSeq.flatMap(_.split(',')).map(_.trim).filter(_.nonEmpty).toSet
     val zombieDays = request.getQueryString("zombie_days").flatMap(_.toIntOption).filter(_ > 0).getOrElse(90)
     // what this node saw is published first, so a report asked right after traffic includes it
     apiInventory.publish().recover { case _ => 0 }.flatMap(_ =>
-      com.cloud.apim.otoroshi.extensions.waf.api.ApiReport.json(this, routeIds, zombieDays).map(Results.Ok(_))
+      com.cloud.apim.otoroshi.extensions.waf.api.ApiReport.json(this, reader.narrow(routeIds), zombieDays).map(Results.Ok(_))
     )
   }
 
-  /** API-4 for a CI: the same report, asked with an admin api key. */
+  /** API-4 for a CI: the same report, asked with an admin api key, about the routes its rights let it read. */
   def adminApiRoutes(): Seq[AdminExtensionAdminApiRoute] = Seq(
     AdminExtensionAdminApiRoute(
       method = "GET",
       path = "/api/extensions/cloud-apim/waf/api/_report",
       wantsBody = false,
-      handle = (_, request, _, _) => handleApiReport(request)
+      handle = (_, req, apikey, _) =>
+        handleApiReport(
+          req,
+          Reader.of(new otoroshi.actions.ApiActionContextCapable {
+            override def apiKey: otoroshi.models.ApiKey       = apikey
+            override def request: play.api.mvc.RequestHeader = req
+          })(using env)
+        )
     )
   )
 
@@ -1011,8 +1035,8 @@ class SecurityModule(env: Env, extensionId: AdminExtensionId, configuration: Con
     }
   }
 
-  private def handleRobots(body: JsValue): Future[Result] = {
-    botPolicy((body \ "policy").asOpt[String]) match {
+  private def handleRobots(reader: Reader, body: JsValue): Future[Result] = {
+    botPolicy((body \ "policy").asOpt[String]).filter(reader.reads) match {
       case None         => Results.Ok(Json.obj("done" -> false, "error" -> "no bot policy")).vfuture
       case Some(policy) =>
         Results.Ok(Json.obj("done" -> true, "robots_txt" -> policy.robotsTxt, "llms_txt" -> policy.llmsTxt)).vfuture
@@ -1227,7 +1251,7 @@ class SecurityModule(env: Env, extensionId: AdminExtensionId, configuration: Con
     } yield Results.Ok(Json.obj("available" -> PatternAdvisors.available, "decision_models" -> models, "providers" -> providers))
   }
 
-  // reading a score is open to the backoffice, forgetting one changes what every route decides
+  // a score is what a caller did on every route: reading one and forgetting one are a super admin's
   private def handleLedger(user: Option[BackOfficeUser], body: JsValue): Future[Result] = IdentityRef.named(body) match {
     case Some(_) if (body \ "forget").asOpt[Boolean].contains(true) && !user.exists(_.rights.superAdmin(using env)) =>
       Results.Forbidden(Json.obj("error" -> "forbidden", "error_description" -> "this action requires a super admin")).vfuture
@@ -1242,9 +1266,9 @@ class SecurityModule(env: Env, extensionId: AdminExtensionId, configuration: Con
   }
 
   /** Answers "what would this policy do at this score", without any traffic. */
-  private def handleSimulate(body: JsValue): Future[Result] = {
+  private def handleSimulate(reader: Reader, body: JsValue): Future[Result] = {
     val score  = (body \ "score").asOpt[Int].getOrElse(0)
-    val policy = policyOrDefault((body \ "policy").asOpt[String])
+    val policy = policyOrDefault((body \ "policy").asOpt[String].filter(id => states.threatPolicy(id).forall(reader.reads)))
     val tier   = policy.tierFor(score)
     Results
       .Ok(

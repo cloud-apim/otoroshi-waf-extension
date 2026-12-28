@@ -136,6 +136,7 @@ class LearningAggregator(
             method = method,
             routeId = routeId,
             routeName = routeName,
+            routes = routeId.toSet,
             msg = evt.msg.filter(_ != "--"),
             paranoia = LearningEntry.paranoiaOf(evt),
             count = 1L,
@@ -294,6 +295,10 @@ final case class InstanceContribution(
 
 /** The window as a whole, assembled from the per-node contributions. */
 final case class LearningSnapshot(run: LearningRun, contributions: Seq[InstanceContribution]) {
+
+  /** The same window for who may read some of the routes only. The totals stay the ones of the config. */
+  def narrowed(reads: String => Boolean): LearningSnapshot =
+    copy(contributions = contributions.map(c => c.copy(entries = c.entries.flatMap(_.narrowed(reads)))))
 
   /** The same group seen by several nodes is one group with their counts added. */
   lazy val entries: Seq[LearningEntry] =
