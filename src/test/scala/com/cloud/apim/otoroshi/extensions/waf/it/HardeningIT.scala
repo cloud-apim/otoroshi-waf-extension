@@ -85,6 +85,23 @@ class HardeningIT extends munit.FunSuite {
     }
   }
 
+  test("a config naming a preset that does not exist is refused like one that does not compile, not run without its rules") {
+    val backend = new TestBackend()(using Gateway.system, Gateway.mat, Gateway.ec)
+    val typo    = Seq("@import_preset csr", "SecRuleEngine On")
+    val ref     = config(typo)
+    val watched = config(typo, block = false)
+    val route   = Gateway.createRoute("hardening-preset", backend.port, Seq(wafPlugin(ref)))
+    val monitor = Gateway.createRoute("hardening-preset-monitoring", backend.port, Seq(wafPlugin(watched)))
+    try {
+      assertEquals(Gateway.call(route, "/?q=y").status, 503)
+      assertEquals(ext.engineFor(ext.states.config(ref).get).left.toOption, Some("rule 1: unknown preset 'csr', it would be skipped"))
+      assertEquals(Gateway.call(monitor, "/?q=y").status, 200)
+    } finally {
+      Gateway.deleteRoute(route); Gateway.deleteRoute(monitor)
+      Gateway.deleteWafConfig(ref); Gateway.deleteWafConfig(watched); backend.stop()
+    }
+  }
+
   test("a config in monitoring mode that does not compile is not a reason to refuse anything") {
     val backend = new TestBackend()(using Gateway.system, Gateway.mat, Gateway.ec)
     val ref     = config(broken, block = false)

@@ -210,7 +210,14 @@ class CloudApimWafExtension(val env: Env) extends AdminExtension {
     env,
     datastores,
     states,
-    rules => factory.engine(rules.toList),
+    rules => {
+      // the factory skips a preset it does not know, and the configs a pack is installed in would not run with it
+      com.cloud.apim.otoroshi.extensions.waf.rules.RuleCheck
+        .unknownPresets(rules.map(rule => ("", rule)), presetExists)
+        .headOption
+        .foreach(problem => throw new IllegalArgumentException(problem.message))
+      factory.engine(rules.toList)
+    },
     s"${env.storageRoot}:extensions:${id.cleanup}"
   )
   private val logger = Logger("cloud-apim-waf-extension")

@@ -29,8 +29,9 @@ final class WafExchange(engine: SecLangEngine) {
  *
  * The check is identity rather than equality: a composition is a new instance exactly when it
  * changes (see `WafExtensionState.recompose`), so a request pays a reference comparison where it
- * used to re-hash every rule and rebuild the program. A composition that does not compile is
- * remembered as such, so it is reported once per change rather than rebuilt on every request.
+ * used to re-hash every rule and rebuild the program. A composition that does not compile, or names a
+ * preset the factory does not know, is remembered as such, so it is reported once per change rather
+ * than rebuilt on every request.
  */
 final class EngineCache(
     build: Seq[String] => SecLangEngine,
@@ -44,18 +45,19 @@ final class EngineCache(
     engines.get(key) match {
       case Some((built, cached)) if built eq composed => cached
       case _                                          =>
-        val engine = Try(build(composed.rules)).toEither match {
-          case Right(engine) => Right(new SharedWafEngine(engine))
-          case Left(err)     =>
+        // a preset the factory does not know comes first: it would build an engine without it
+        val unknown = RuleCheck.unknownPresets(composed.labelled, presetExists).headOption.map(_.text)
+        val engine  = unknown.toLeft(composed.rules).flatMap { rules =>
+          Try(new SharedWafEngine(build(rules))).toEither.left.map { err =>
             // what the factory throws is often a bare `None.get`: the check says which rule and why
-            val reason = RuleCheck
+            RuleCheck
               .check(composed.labelled, presetExists)
               .headOption
               .map(_.text)
               .getOrElse(Option(err.getMessage).getOrElse(err.getClass.getSimpleName))
-            onBroken(key, reason)
-            Left(reason)
+          }
         }
+        engine.left.foreach(onBroken(key, _))
         engines.put(key, (composed, engine))
         engine
     }
