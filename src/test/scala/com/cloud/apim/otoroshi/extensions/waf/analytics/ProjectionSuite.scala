@@ -99,6 +99,20 @@ class WafTrailEventProjectionSuite extends munit.FunSuite {
     assertEquals((p.strip(event) \ "client_ip").as[String], "203.0.113.7")
   }
 
+  test("a row says which api, apikey and user it is about") {
+    val columns = p.insertSql(UserAnalyticsExporterSettings()).split("\\) VALUES").head.split("\\(", 2)(1).split(",").map(_.trim)
+    val full    = event ++ Json.obj(
+      "apikey" -> "client-1",
+      "user"   -> "jane@example.com",
+      // as Otoroshi writes a route: the reference is the id itself
+      "route"  -> Json.obj("id" -> "route_1", "name" -> "api", "api_ref" -> "api_1")
+    )
+    val tuple   = p.toTuple(p.strip(full))
+    assertEquals(tuple.getValue(columns.indexOf("api_id")), "api_1")
+    assertEquals(tuple.getValue(columns.indexOf("apikey_id")), "client-1")
+    assertEquals(tuple.getValue(columns.indexOf("user_email")), "jane@example.com")
+  }
+
   test("an event with no caller still produces a row") {
     assert(p.toTuple(Json.obj("@type" -> "CloudApimWafTrailEvent")).size() > 0)
   }

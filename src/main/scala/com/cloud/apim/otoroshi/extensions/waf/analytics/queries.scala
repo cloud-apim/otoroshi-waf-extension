@@ -118,7 +118,8 @@ object SecurityQueries {
   }
 
   private def where(filters: Filters, params: JsObject, extra: String = ""): Where = {
-    val (sql, vals) = FilterSql.whereClause(filters)
+    // `err` is a gateway call that failed: nothing here says so, and neither table has the column
+    val (sql, vals) = FilterSql.whereClause(filters.copy(err = None))
     val routeIds    = (params \ "route_ids").asOpt[Seq[String]].getOrElse(Seq.empty).map(_.trim).filter(_.nonEmpty)
     val base        = Where(sql, vals).and(extra)
     if (routeIds.isEmpty) base else base.andBound(p => s"route_id = ANY($p)", routeIds.distinct.toArray)
