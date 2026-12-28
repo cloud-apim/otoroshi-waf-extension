@@ -38,12 +38,14 @@ managed ruleset.
 ## Managed rulesets
 
 A pack becomes the ruleset `rule-feed_<feed>_<pack>`, tagged `managed` and with its version in its
-metadata. Its id is the same from one version to the next, so a WAF config that lists it gets the
-new rules without being touched. A pack a new version no longer carries is **disabled**, not
-deleted: a config still listing it says so rather than silently protecting less.
+metadata, in the tenant and teams of its feed. Its id is the same from one version to the next, so a
+WAF config that lists it gets the new rules without being touched. A pack a new version no longer
+carries is **disabled**, not deleted: a config still listing it says so rather than silently
+protecting less.
 
 Managed rulesets are rewritten by their feed: an edit lasts until the next version. To change what a
-pack does, add rules after it in the WAF config, or turn a rule off with `SecRuleRemoveById`.
+pack does, add rules after it in the WAF config, or turn a rule off with `SecRuleRemoveById`. The
+exception is a ruleset you switch off: the next versions update its rules, and leave it off.
 
 New rules can be watched before they block: reference the pack from a WAF config with `block: false`
 first, and move it to the blocking config once its matches look right.
@@ -63,6 +65,16 @@ leader fetches and installs; workers get the rulesets like any entity.
 `packs` names the packs to install, by id; empty installs all of them. `headers` carry what a private
 feed asks for, a licence key for instance. `url` is `https://`, or `file:` for a bundle copied onto
 the machine, for an air-gapped install.
+
+A change of `packs`, or of the tenant and teams of the feed, applies to the installed version within
+half a minute, without waiting for the next one:
+
+- a pack added is checked first, as a new version is: its version must be signed by a key that is
+  still trusted, and it has to compile and pass its tests. If it does not, nothing changes and the
+  feed says why. The same goes for a pack added before a promotion or a rollback;
+- the ruleset of a pack no longer named is disabled;
+- if the installed version carries none of the packs named, a typo most likely, nothing changes and
+  the feed says so.
 
 ## Publishing a feed
 

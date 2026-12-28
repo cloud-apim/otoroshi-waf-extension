@@ -641,7 +641,7 @@ export const SCHEMAS = {
           { key: 'headers', label: 'Headers', type: 'json', rows: 3, help: 'What a private feed asks for, a licence key for instance' },
           { key: 'trusted_keys', label: 'Trusted keys', type: 'lines', rows: 3, help: 'Ed25519 public keys, base64 or PEM, one per line. A bundle must be signed by one of them' },
           { key: 'allow_unsigned', label: 'Allow unsigned bundles', type: 'bool', help: 'Only for a feed you host yourself, on a network you trust' },
-          { key: 'packs', label: 'Packs', type: 'lines', rows: 3, help: 'The pack ids to install, one per line. Empty means every pack of the feed' },
+          { key: 'packs', label: 'Packs', type: 'lines', rows: 3, help: 'The pack ids to install, one per line. Empty means every pack of the feed. A change applies to the installed version, without waiting for the next one' },
         ],
       },
       {

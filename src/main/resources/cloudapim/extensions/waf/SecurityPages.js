@@ -1989,7 +1989,7 @@ class RuleFeedsPage extends Component {
     headers: { type: 'object', props: { label: 'Headers', help: 'What a private feed asks for, a licence key for instance' } },
     trusted_keys: { type: 'array', props: { label: 'Trusted keys', help: 'Ed25519 public keys, PEM or base64. A bundle must be signed by one of them' } },
     allow_unsigned: { type: 'bool', props: { label: 'Allow unsigned bundles', help: 'Only for a feed you host yourself, on a network you trust' } },
-    packs: { type: 'array', props: { label: 'Packs', help: 'The pack ids to install. Empty means every pack of the feed' } },
+    packs: { type: 'array', props: { label: 'Packs', help: 'The pack ids to install. Empty means every pack of the feed. A change applies to the installed version, without waiting for the next one' } },
     refresh_interval_seconds: { type: 'number', props: { label: 'Refresh every', suffix: 'seconds' } },
     timeout_millis: { type: 'number', props: { label: 'Timeout', suffix: 'ms' } },
     promotion_delay_seconds: { type: 'number', props: { label: 'Promotion delay', suffix: 'seconds', help: 'How long a checked version waits before it is installed. 0 installs it at once' } },

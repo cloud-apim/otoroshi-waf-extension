@@ -45,6 +45,9 @@ class LearningAggregator(
    * A window is a week long and a node restarts inside it. Keeping "is this running" in memory meant
    * a restarted node silently stopped contributing to a run that was still open — the report kept
    * working, with a denominator quietly missing one node's traffic, which is worse than an error.
+   *
+   * Each comes with the time its window was started at, which is what tells a node that a window it
+   * knows as open is now another one.
    */
   private def runningKey: String = s"$prefix:learning:__running__"
 
@@ -52,7 +55,7 @@ class LearningAggregator(
   // node-local accumulation
   // -----------------------------------------------------------------------------------------------
 
-  private class Local {
+  private class Local(val window: String) {
     val entries   = new UnboundedTrieMap[String, LearningEntry]()
     val samples   = scala.collection.mutable.ArrayBuffer.empty[WouldBlockSample]
     val requests  = new AtomicLong(0L)
@@ -61,24 +64,39 @@ class LearningAggregator(
   }
 
   private val locals  = new UnboundedTrieMap[String, Local]()
-  private val running = new UnboundedTrieMap[String, Boolean]()
+  // the window each configuration is in, as this node last saw it
+  private val running = new UnboundedTrieMap[String, String]()
 
-  def isRunning(configRef: String): Boolean = running.getOrElse(configRef, false)
+  def isRunning(configRef: String): Boolean = running.contains(configRef)
 
-  /** Re-reads the shared list, so a node that restarted mid-window picks the window back up. */
+  /**
+   * Re-reads the shared list, so a node that restarted mid-window picks the window back up, and one
+   * that was not asked learns that a window was started again or closed.
+   */
   def refreshRunning(): Future[Unit] =
     store
       .hgetall(runningKey)
-      .map { fields =>
-        val open = fields.keySet
-        open.foreach(ref => running.put(ref, true))
-        running.keySet.toSeq.filterNot(open.contains).foreach(ref => running.put(ref, false))
-        ()
+      .flatMap { open =>
+        val closed = running.keySet.toSeq.filterNot(open.contains)
+        closed.foreach(running.remove)
+        Future.sequence(open.toSeq.map { case (ref, window) => join(ref, window) } ++ closed.map(flushClosed)).map(_ => ())
       }
       .recover { case _: Throwable => () }
 
+  /** Counts in this window from now on, and from zero if what this node has comes from another one. */
+  private def join(configRef: String, window: String): Future[Unit] = {
+    running.put(configRef, window)
+    locals.get(configRef).filter(_.window != window) match {
+      case None        => Future.successful(())
+      case Some(stale) =>
+        locals.remove(configRef)
+        // a flush that crossed the start wrote them in the new window
+        store.hdel(keyOf(configRef), Seq(s"c|$instanceId", s"s|$instanceId") ++ stale.entries.keySet.map(k => s"e|$instanceId|$k"))
+    }
+  }
+
   private def local(configRef: String): Local =
-    locals.getOrElseUpdate(configRef, new Local())
+    locals.getOrElseUpdate(configRef, new Local(running.getOrElse(configRef, "")))
 
   /** Every request the configuration looked at, matched or not — the denominator of every rate. */
   def observeRequest(configRef: String): Unit =
@@ -160,33 +178,45 @@ class LearningAggregator(
   // -----------------------------------------------------------------------------------------------
 
   def start(configRef: String): Future[Unit] = {
-    locals.remove(configRef)
-    running.put(configRef, true)
     val run = LearningRun.start(configRef)
     store.del(keyOf(configRef)).flatMap { _ =>
       store.hset(keyOf(configRef), "run", Json.stringify(run.json)).flatMap { _ =>
         store.pexpire(keyOf(configRef), ttlMillis).flatMap { _ =>
           store.hset(runningKey, configRef, run.startedAt.toString).flatMap { _ =>
-            store.pexpire(runningKey, ttlMillis)
+            store.pexpire(runningKey, ttlMillis).flatMap(_ => join(configRef, run.startedAt.toString))
           }
         }
       }
     }
   }
 
-  def stop(configRef: String): Future[Unit] = {
-    val done = flush(configRef)
-    running.put(configRef, false)
-    done.flatMap { _ => store.hdel(runningKey, Seq(configRef)) }.flatMap { _ =>
-      store.hgetall(keyOf(configRef)).flatMap { fields =>
-        val run = fields
-          .get("run")
-          .flatMap(s => Try(Json.parse(s)).toOption)
-          .flatMap(LearningRun.format.reads(_).asOpt)
-          .getOrElse(LearningRun.start(configRef))
-        store.hset(keyOf(configRef), "run", Json.stringify(run.copy(stoppedAt = Some(System.currentTimeMillis())).json))
+  def stop(configRef: String): Future[Unit] =
+    // the window may have been started again on another node since the last tick
+    refreshRunning().flatMap { _ => store.hdel(runningKey, Seq(configRef)) }.flatMap { _ =>
+      running.remove(configRef)
+      flushClosed(configRef).flatMap { _ =>
+        store.hgetall(keyOf(configRef)).flatMap { fields =>
+          val run = LearningSnapshot.storedRun(fields).getOrElse(LearningRun.start(configRef))
+          store.hset(keyOf(configRef), "run", Json.stringify(run.copy(stoppedAt = Some(System.currentTimeMillis())).json))
+        }
       }
     }
+
+  /**
+   * What this node counted since its last flush, once the window is closed.
+   *
+   * Only if the window is still there: it may have been discarded, and writing would bring it back.
+   */
+  private def flushClosed(configRef: String): Future[Unit] = locals.get(configRef) match {
+    case None    => Future.successful(())
+    case Some(l) =>
+      store.hgetall(keyOf(configRef)).flatMap { fields =>
+        if (LearningSnapshot.storedRun(fields).exists(_.startedAt.toString == l.window)) flush(configRef)
+        else {
+          locals.remove(configRef)
+          Future.successful(())
+        }
+      }
   }
 
   /** Push this node's snapshot. Idempotent: the whole cumulative value is written every time. */
@@ -220,7 +250,7 @@ class LearningAggregator(
 
   def discard(configRef: String): Future[Unit] = {
     locals.remove(configRef)
-    running.put(configRef, false)
+    running.remove(configRef)
     store.hdel(runningKey, Seq(configRef)).flatMap(_ => store.del(keyOf(configRef)))
   }
 
@@ -229,12 +259,13 @@ class LearningAggregator(
    *
    * This node's own in-flight numbers replace its last stored snapshot rather than adding to it, so
    * a report asked for a second after a match reflects it without waiting for the next flush and
-   * without counting the same request twice.
+   * without counting the same request twice. Not the ones of another window, which this node still
+   * has until its next tick when the window was started again elsewhere.
    */
   def snapshot(configRef: String): Future[LearningSnapshot] =
     store.hgetall(keyOf(configRef)).map { fields =>
       val stored = LearningSnapshot.parse(configRef, fields)
-      locals.get(configRef) match {
+      locals.get(configRef).filter(_.window == stored.run.startedAt.toString) match {
         case None    => stored
         case Some(l) =>
           stored.replacing(
@@ -298,15 +329,15 @@ object LearningSnapshot {
 
   def empty(configRef: String): LearningSnapshot = LearningSnapshot(LearningRun.start(configRef), Seq.empty)
 
+  private def json(s: String): Option[JsValue] = Try(Json.parse(s)).toOption
+
+  /** The window the stored fields belong to. */
+  def storedRun(fields: Map[String, String]): Option[LearningRun] =
+    fields.get("run").flatMap(json).flatMap(LearningRun.format.reads(_).asOpt)
+
   /** Rebuild the per-node fields written by [[LearningAggregator.flush]]. */
   def parse(configRef: String, fields: Map[String, String]): LearningSnapshot = {
-    def json(s: String): Option[JsValue] = Try(Json.parse(s)).toOption
-
-    val run = fields
-      .get("run")
-      .flatMap(json)
-      .flatMap(LearningRun.format.reads(_).asOpt)
-      .getOrElse(LearningRun.start(configRef))
+    val run = storedRun(fields).getOrElse(LearningRun.start(configRef))
 
     val builder = scala.collection.mutable.Map.empty[String, InstanceContribution]
     def at(id: String): InstanceContribution =
