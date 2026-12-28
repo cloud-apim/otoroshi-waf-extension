@@ -1,10 +1,15 @@
 package com.cloud.apim.otoroshi.extensions.waf.learning
 
+import com.cloud.apim.otoroshi.extensions.waf.security.InMemorySharedStateStore
 import com.cloud.apim.otoroshi.extensions.waf.tuning.*
 import com.cloud.apim.seclang.model.*
 import com.cloud.apim.seclang.scaladsl.SecLang
 import com.cloud.apim.seclang.scaladsl.coreruleset.EmbeddedCRSPreset
+import play.api.Logger
 import play.api.libs.json.Json
+
+import scala.concurrent.{Await, ExecutionContext, Future}
+import scala.concurrent.duration.*
 
 class LearningModelSuite extends munit.FunSuite {
 
@@ -84,6 +89,124 @@ class LearningModelSuite extends munit.FunSuite {
     val snap = LearningSnapshot.parse("cfg", Map("run" -> "{", "c|n1" -> "nope", "e|n1|x" -> "[]", "other" -> "x"))
     assertEquals(snap.totals.requests, 0L)
     assertEquals(snap.entries, Seq.empty[LearningEntry])
+  }
+}
+
+/** One window seen by several nodes over the same store: `a` gets the calls, `b` finds out at its next tick. */
+class LearningWindowSuite extends munit.FunSuite {
+
+  private given ExecutionContext = ExecutionContext.global
+
+  private val ref = "cfg"
+  private val key = "test:learning:cfg"
+
+  private def await[A](f: Future[A]): A = Await.result(f, 10.seconds)
+
+  private def node(name: String, store: InMemorySharedStateStore) = new LearningAggregator("test", store, name, Logger("learning-test"))
+
+  private def tick(node: LearningAggregator): Unit = await(node.refreshRunning().flatMap(_ => node.flushAll()))
+
+  /** Another window: its identifier is a time in milliseconds. */
+  private def startAgain(node: LearningAggregator): Unit = { Thread.sleep(5L); await(node.start(ref)) }
+
+  private def requests(node: LearningAggregator, count: Int, path: Option[String] = None): Unit = (1 to count).foreach { _ =>
+    node.observeRequest(ref)
+    path.foreach { p =>
+      val event = MatchEvent(Some(942100), Some("m"), List("Matched Data: x found within ARGS:a: x"), 2, "{}")
+      node.observe(ref, Seq(event), None, None, "GET", p, wouldBlock = true, countRun = true)
+    }
+  }
+
+  /** Two nodes in a window that is open for both. */
+  private def cluster(): (InMemorySharedStateStore, LearningAggregator, LearningAggregator) = {
+    val store  = new InMemorySharedStateStore()
+    val (a, b) = (node("a", store), node("b", store))
+    await(a.start(ref))
+    tick(b)
+    (store, a, b)
+  }
+
+  test("a window started again starts from zero on every node") {
+    val (_, a, b) = cluster()
+    requests(a, 3)
+    requests(b, 5, Some("/before"))
+    tick(a); tick(b)
+    assertEquals(await(a.snapshot(ref)).totals.requests, 8L)
+
+    startAgain(a)
+    tick(b)
+    requests(a, 1)
+    requests(b, 2, Some("/after"))
+    tick(a); tick(b)
+    Seq(a, b).foreach { reporter =>
+      val snapshot = await(reporter.snapshot(ref))
+      assertEquals(snapshot.totals.requests, 3L, "the requests of the window before are not in this one")
+      assertEquals((snapshot.totals.matched, snapshot.totals.wouldBlock), (2L, 2L))
+      assertEquals(snapshot.entries.map(e => (e.path, e.count)), Seq(("/after", 2L)))
+    }
+  }
+
+  test("a node that has not seen the new window yet does not add the old one to a report") {
+    val (_, a, b) = cluster()
+    requests(b, 5)
+    startAgain(a)
+    assertEquals(await(b.snapshot(ref)).totals.requests, 0L)
+  }
+
+  test("what a node flushed while the window was being started again is taken back") {
+    val (_, a, b) = cluster()
+    requests(b, 5, Some("/before"))
+    startAgain(a)
+    await(b.flushAll())
+    tick(b)
+    val snapshot = await(a.snapshot(ref))
+    assertEquals(snapshot.totals.requests, 0L)
+    assertEquals(snapshot.entries, Seq.empty[LearningEntry])
+  }
+
+  test("stopping a window gets what the other nodes had left to flush") {
+    val (_, a, b) = cluster()
+    requests(a, 1)
+    requests(b, 4)
+    await(a.stop(ref))
+    tick(b)
+    val snapshot = await(a.snapshot(ref))
+    assertEquals(snapshot.totals.requests, 5L)
+    assert(snapshot.totals.stoppedAt.isDefined)
+    requests(b, 1)
+    tick(b)
+    assertEquals(await(a.snapshot(ref)).totals.requests, 5L, "a closed window counts nothing more")
+  }
+
+  test("a node asked to stop a window it has not seen starting does not put the one before in it") {
+    val (_, a, b) = cluster()
+    requests(b, 5)
+    startAgain(a)
+    requests(a, 2)
+    tick(a)
+    await(b.stop(ref))
+    assertEquals(await(a.snapshot(ref)).totals.requests, 2L)
+  }
+
+  test("a discarded window is not brought back by what another node had left") {
+    val (store, a, b) = cluster()
+    requests(b, 5)
+    await(a.discard(ref))
+    tick(b)
+    assertEquals(await(store.hgetall(key)), Map.empty[String, String])
+  }
+
+  test("a window opened by the previous version is joined, with what it already counted") {
+    val store = new InMemorySharedStateStore()
+    await(store.hset(key, "run", Json.stringify(LearningRun("cfg", 1000L, None, 0, 0, 0).json)))
+    await(store.hset(key, "c|old-1", """{"requests":100,"matched":10,"would_block":2}"""))
+    await(store.hset("test:learning:__running__", ref, "1000"))
+    val b     = node("b", store)
+    tick(b)
+    requests(b, 2)
+    tick(b)
+    assertEquals(await(b.snapshot(ref)).totals.requests, 102L)
+    assertEquals(await(b.snapshot(ref)).totals.startedAt, 1000L)
   }
 }
 

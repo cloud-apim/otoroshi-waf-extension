@@ -110,8 +110,9 @@ class LearningModule(
   }
 
   def stop(): Unit = {
-    // a node going down should not take the last few minutes of its window with it
-    Try(scala.concurrent.Await.result(aggregator.flushAll(), 5.seconds))
+    // a node going down should not take the last few minutes of its window with it, nor leave them in
+    // one that was started since its last tick
+    Try(scala.concurrent.Await.result(aggregator.refreshRunning().flatMap(_ => aggregator.flushAll()), 5.seconds))
     flusher.foreach(_.cancel())
     flusher = None
   }

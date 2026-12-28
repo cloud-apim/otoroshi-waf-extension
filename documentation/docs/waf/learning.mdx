@@ -37,6 +37,10 @@ path and is flushed on a timer, so a window costs nothing measurable per request
 restarts — or joins — mid-window picks it back up from the shared state rather than sitting the rest
 of it out.
 
+Stopping a window, or starting it again, reaches the other nodes at their next flush, ten seconds
+later at most: each adds what it has left to a window that was stopped, and starts from zero in a new
+one. Read the report of a stopped window after that.
+
 :::caution A window is only as wide as the shared state
 On a leader/worker Otoroshi, the workers serve the traffic and the leader serves this page. Without
 a dedicated redis the workers' counts never reach it, and the report is measuring one node that saw
