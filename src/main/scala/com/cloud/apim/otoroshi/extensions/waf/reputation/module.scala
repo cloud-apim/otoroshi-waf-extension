@@ -284,11 +284,11 @@ class ReputationModule(env: Env, extensionId: AdminExtensionId, configuration: C
    *
    * Only bouncers that opted in receive anything, and by default only enforced blocks are
    * reported — a WAF running in monitoring mode should not be quietly getting addresses banned
-   * elsewhere.
+   * elsewhere. A request nothing was detected on is never reported.
    */
   def onWafDetection(event: JsValue): Unit = {
     val targets = states.allCrowdSecBouncers().filter(_.relaysWafDetections)
-    if (targets.nonEmpty) {
+    if (targets.nonEmpty && WafDetectionRelay.detected(event)) {
       val hasBlock = (event \ "block").asOpt[JsObject].isDefined
       val enforced = hasBlock && event.select("blocking").asOpt[Boolean].getOrElse(false)
       val eligible = targets.filter(b => enforced || b.pushWafMonitored)

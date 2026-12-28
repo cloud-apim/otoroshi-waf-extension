@@ -117,9 +117,11 @@ object RuleCatalog {
    *
    * A detection says what it detected, so a rule with no message is not one, wherever it comes from.
    */
-  def isDetection(event: MatchEvent): Boolean =
-    event.msg.map(_.trim).exists(m => m.nonEmpty && m != "--") &&
-    !event.ruleId.exists(id => notDetections.contains(id / 1000))
+  def isDetection(event: MatchEvent): Boolean = isDetection(event.ruleId, event.msg)
+
+  def isDetection(ruleId: Option[Int], msg: Option[String]): Boolean =
+    msg.map(_.trim).exists(m => m.nonEmpty && m != "--") &&
+    !ruleId.exists(id => notDetections.contains(id / 1000))
 
   /**
    * `%{TX.…}` is only known at runtime, so out of context it is noise. A message that is mostly

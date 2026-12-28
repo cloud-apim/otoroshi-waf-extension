@@ -200,7 +200,7 @@ object CloudApimWafTrailEventProjection extends AnalyticsProjection {
       route.flatMap(r => (r \ "groups").asOpt[Seq[String]]).getOrElse(Seq.empty).toArray,
       null,
       null,
-      null,
+      (event \ "client_ip").asOpt[String].orNull,
       java.lang.Boolean.valueOf((event \ "blocking").asOpt[Boolean].getOrElse(false)),
       java.lang.Boolean.valueOf(block.isDefined),
       block.flatMap(b => (b \ "status").asOpt[Int]).map(Integer.valueOf).orNull,
