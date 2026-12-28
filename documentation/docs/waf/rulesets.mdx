@@ -77,6 +77,9 @@ Three things make that visible rather than silent:
 None of them stop the route. Refusing to serve traffic because a reference broke would turn a
 configuration mistake into an outage, which is the wrong trade for a component whose job is to keep
 requests flowing.
+
+A **preset** that does not exist is another matter: a typo in `@import_preset` is
+[refused like a rule that does not compile](./rules.mdx#the-embedded-core-rule-set).
 :::
 
 ## What it unlocks

@@ -43,7 +43,7 @@ than breaking traffic.
 | A DNS blocklist is slow, down, or refuses the resolver | Its answers count as not listed; the zone is reported unhealthy in `/_status` and in the logs |
 | The extension is disabled with routes still referencing it | Their requests are refused with a 503, or go through uninspected with `waf.fail-open` — see below |
 | A route's WAF plugin names a config that does not exist | Same |
-| A WAF config's rules do not compile | Same, and `waf config '…' does not compile …: rule 2: …` is logged each time the config changes. The API saves rules without compiling them, so this can happen |
+| A WAF config's rules do not compile, or name a preset that does not exist | Same, and `waf config '…' does not compile …: rule 2: …` is logged each time the config changes. The API saves rules without compiling them, so this can happen |
 
 The pattern throughout: **fail open, and make the degradation visible**. A WAF that silently stops
 protecting is worse than one that visibly stops working.

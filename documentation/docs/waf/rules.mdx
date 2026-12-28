@@ -23,6 +23,10 @@ SecRuleEngine On
 ruleset without you having to ship the CRS files yourself. `SecRuleEngine On` must come last; it
 arms the engine after the rules are loaded.
 
+The name must be exact, `crs` in lower case, and the import alone in its element of `rules`. A
+configuration naming a preset that does not exist is treated as one that does not compile: the logs
+say so, and its routes answer `503` unless [`waf.fail-open`](../operations.mdx) is on.
+
 The engine passes **100% of the CRS v4 regression suite**, so CRS behaviour matches what its
 documentation describes.
 

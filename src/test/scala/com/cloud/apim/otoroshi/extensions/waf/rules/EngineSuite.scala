@@ -134,6 +134,30 @@ class EngineSuite extends munit.FunSuite {
     assertEquals(broken.get(), 1)
   }
 
+  test("a preset the factory does not know breaks the composition, wherever it comes from, instead of running without it") {
+    val builds  = new AtomicInteger()
+    val broken  = new AtomicInteger()
+    val engines = cache(builds, broken)
+    val rs      = WafRuleset(id = "waf-ruleset_a", name = "baseline", rules = Seq("@import_preset csr"))
+    val config  = CloudApimWafConfig(id = "waf-config_c", name = "c", rulesets = Seq(rs.id), rules = Seq("SecRuleEngine On"))
+    val typo    = WafRuleComposition.compose(config, id => Option.when(id == rs.id)(rs))
+    val first   = engines.engineFor("waf-config_c", typo)
+    engines.engineFor("waf-config_c", typo)
+    assertEquals(first.left.toOption, Some("ruleset 'baseline', rule 1: unknown preset 'csr', it would be skipped"))
+    assertEquals(builds.get(), 0)
+    assertEquals(broken.get(), 1)
+    // and the one that exists is no problem
+    assert(engines.engineFor("waf-config_d", composed("@import_preset crs", "SecRuleEngine On")).isRight)
+  }
+
+  test("a chain split across two elements still runs, the way it always did") {
+    val split = composed(
+      """SecRule ARGS "@contains a" "id:10,phase:2,deny,status:403,chain"""",
+      """SecRule ARGS "@contains b" "t:none""""
+    )
+    assert(cache().engineFor("waf-config_e", split).isRight)
+  }
+
   test("the engines of configs that are gone are dropped") {
     val builds  = new AtomicInteger()
     val engines = cache(builds)

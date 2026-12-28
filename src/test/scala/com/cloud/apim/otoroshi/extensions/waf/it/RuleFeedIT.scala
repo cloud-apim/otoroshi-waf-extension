@@ -87,22 +87,23 @@ class RuleFeedIT extends munit.FunSuite {
     }
   }
 
-  test("a bundle signed by a stranger, an older one, or one whose pack tests fail, is never installed") {
+  test("a bundle signed by a stranger, an older one, one whose pack tests fail, or one naming an unknown preset, is never installed") {
     val id       = s"rule-feed_it_${System.nanoTime()}"
     val good     = serve(envelope(bundle("v5", 5000L, lfiPack()), signer))
     val stranger = serve(envelope(bundle("v6", 6000L, lfiPack()), keys()))
     val older    = serve(envelope(bundle("v4", 4000L, lfiPack()), signer))
     val failing  = serve(envelope(bundle("v7", 7000L, lfiPack(expectOnTraversal = "pass")), signer))
+    val typo     = serve(envelope(bundle("v8", 8000L, lfiPack(Seq("@import_preset csr"))), signer))
     try {
       assertEquals(await(ext.feeds.refresh(feed(id, s"http://127.0.0.1:${good.port}/b"))).active.map(_.version), Some("v5"))
-      Seq(stranger -> "no signature", older -> "older than", failing -> "refused: pack 'lfi-guard'").foreach { case (server, why) =>
+      Seq(stranger -> "no signature", older -> "older than", failing -> "refused: pack 'lfi-guard'", typo -> "unknown preset 'csr'").foreach { case (server, why) =>
         val state = await(ext.feeds.refresh(feed(id, s"http://127.0.0.1:${server.port}/b")))
         assertEquals(state.active.map(_.version), Some("v5"), why)
         assert(state.lastError.exists(_.contains(why)), s"$why: ${state.lastError}")
       }
     } finally {
       Gateway.delete(s"/apis/waf.extensions.cloud-apim.com/v1/rule-feeds/$id")
-      Seq(good, stranger, older, failing).foreach(_.stop())
+      Seq(good, stranger, older, failing, typo).foreach(_.stop())
     }
   }
 
